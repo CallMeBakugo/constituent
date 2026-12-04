@@ -17,9 +17,10 @@ from PySide6.QtWidgets import (
 from .advocacy import ensure_templates, letter, mailto
 from .agency import AGENCY_OPINIONS, RULEMAKING, comment_window
 from .legislation import EVENT_LABELS, action_kind, bill_stage
+from .mobile import NavigationDrawer, explain_failure, local_time, phone_dialog, refresh_summary, touch_scroll
 from .office_data import bill_votes, official_contact
 from .sources import FISC_OPINIONS, GPO, HOUSE_LOOKUP
-from .store import STATUSES, STATES
+from .store import STATUSES, STATES, now
 from .sync import current_congress, refresh
 from .theme import DEFAULT_THEME, apply_theme
 
@@ -109,6 +110,11 @@ class RefreshThread(QThread):
             count, errors = refresh(self.store, self.progress.emit)
         except Exception as error:
             count, errors = 0, [str(error)]
+            try:
+                self.store.set_setting("refresh_report", {"state": "error", "time": now(),
+                                       "ok": [], "failed": errors})
+            except sqlite3.Error:
+                pass  # The result signal must still release the refresh controls.
         self.result.emit(count, errors)
 
 
@@ -138,7 +144,7 @@ class Window(QMainWindow):
         self.store = store
         self.mobile = mobile
         self.theme = store.get_setting("theme", DEFAULT_THEME)
-        apply_theme(QApplication.instance(), self.theme)
+        apply_theme(QApplication.instance(), self.theme, mobile=self.mobile)
         self.templates = ensure_templates(config)
         self.profile = store.get_setting("profile")
         self.hub_id = 1
@@ -186,22 +192,25 @@ class Window(QMainWindow):
         main_layout.addWidget(top)
         self.breadcrumb = label("", "strong")
         if self.mobile:
-            self.mobile_menu = QMenu(self)
-            navigation = QPushButton("☰  Menu")
-            navigation.setMenu(self.mobile_menu)
-            top_layout.addWidget(navigation)
-            top_layout.addWidget(label("Constituent", "strong"))
+            self.drawer = NavigationDrawer(self)
+            self.menu_button = button("Menu", self.drawer.present)
+            self.menu_button.setAccessibleName("Open navigation menu")
+            self.menu_button.setMinimumWidth(60)
+            top_layout.addWidget(self.menu_button)
+            top_layout.addWidget(label("Constituent", "appTitle"))
         else:
             top_layout.addWidget(self.breadcrumb)
         top_layout.addStretch()
         self.feed_status = button("", self.sync_info, "link")
         self.feed_status.setToolTip("View data sources and the last refresh result")
-        if self.mobile:
-            top_layout.addWidget(button("Data", self.sync_info, "link"))
-        else:
+        if not self.mobile:
             top_layout.addWidget(self.feed_status)
-        self.refresh_button = button("↻  Refresh", self.start_refresh)
+        self.refresh_button = button("Refresh" if self.mobile else "↻  Refresh", self.start_refresh)
         top_layout.addWidget(self.refresh_button)
+        if self.mobile:
+            self.feed_status.setObjectName("refreshStatus")
+            self.feed_status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            main_layout.addWidget(self.feed_status)
         self.deck = QStackedWidget()
         main_layout.addWidget(self.deck, 1)
 
@@ -227,16 +236,6 @@ class Window(QMainWindow):
 
     def nav(self):
         if self.mobile:
-            self.mobile_menu.clear()
-            for hub in self.store.hubs():
-                self.mobile_menu.addAction(hub["name"], lambda key=hub["id"]: self.open_hub(key))
-            self.mobile_menu.addAction("New hub", self.new_hub)
-            self.mobile_menu.addSeparator()
-            self.mobile_menu.addAction("Government directory", self.open_directory)
-            self.mobile_menu.addAction("What changed", self.open_activity)
-            self.mobile_menu.addAction("Civic diary", self.open_diary)
-            self.mobile_menu.addAction("My profile", self.edit_profile)
-            self.theme_switch = self.mobile_menu.addAction(self.theme_switch_label(), self.toggle_theme)
             return
         while self.navigation.count():
             item = self.navigation.takeAt(0)
@@ -292,11 +291,17 @@ class Window(QMainWindow):
     def toggle_theme(self):
         self.theme = "light" if self.theme == "dark" else "dark"
         self.store.set_setting("theme", self.theme)
-        apply_theme(QApplication.instance(), self.theme)
-        self.theme_switch.setText(self.theme_switch_label())
+        apply_theme(QApplication.instance(), self.theme, mobile=self.mobile)
+        if not self.mobile:
+            self.theme_switch.setText(self.theme_switch_label())
 
     def update_feed_status(self):
         last = self.store.get_setting("last_sync")
+        if self.mobile:
+            report = self.store.get_setting("refresh_report")
+            self.feed_status.setText(refresh_summary(report, last) + "  ›")
+            self.feed_status.setAccessibleName(self.feed_status.text() + ", view refresh details")
+            return
         if self.sync_errors:
             state = "●  Refresh incomplete"
         elif last:
@@ -306,6 +311,9 @@ class Window(QMainWindow):
         self.feed_status.setText(state)
 
     def sync_info(self):
+        if self.mobile:
+            self.phone_refresh_info()
+            return
         info = QMessageBox(self)
         info.setWindowTitle("Official data")
         info.setTextFormat(Qt.TextFormat.PlainText)
@@ -322,12 +330,92 @@ class Window(QMainWindow):
         if info.clickedButton() == source:
             safe_open(GPO)
 
+    def phone_refresh_info(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Refresh details")
+        dialog.resize(self.size())
+        content = box(dialog, (16, 12, 16, 12), 8)
+        content.addWidget(label("Refresh details", "heroTitle"))
+        status = label("", "strong", True)
+        content.addWidget(status)
+        details = QTextEdit()
+        details.setReadOnly(True)
+        details.setAccessibleName("Refresh results by source")
+        touch_scroll(details)
+        content.addWidget(details, 1)
+        actions = QHBoxLayout()
+        actions.addWidget(button("Close", dialog.reject))
+        def retry_refresh():
+            dialog.accept()
+            self.start_refresh()
+        retry = button("Refresh now", retry_refresh, "primary")
+        actions.addWidget(retry)
+        content.addLayout(actions)
+
+        def populate():
+            report = self.store.get_setting("refresh_report", {})
+            last = self.store.get_setting("last_sync")
+            status.setText(self.feed_status.text().removesuffix("  ›"))
+            lines = [f"Last full refresh: {local_time(last)}",
+                     f"Bundled records: {display_date(self.store.get_setting('snapshot'))}"]
+            if report.get("failed"):
+                lines.append("\nPreviously saved records are still available to read.")
+                reasons = {}
+                for issue in report["failed"]:
+                    source, separator, reason = issue.partition(" — ")
+                    reason = explain_failure(reason if separator else issue)
+                    reasons.setdefault(reason, []).append(source if separator else "Refresh")
+                for reason, sources in reasons.items():
+                    lines.extend(["", reason, *sources])
+            if report.get("ok"):
+                lines.append("\nChecked successfully")
+                lines.extend(report["ok"])
+                lines.append(f"New legislative actions: {report['new_actions']}")
+            message = "\n".join(lines)
+            if details.toPlainText() != message:
+                details.setPlainText(message)
+            retry.setEnabled(self.worker is None)
+
+        populate()
+        timer = QTimer(dialog)
+        if self.worker:
+            timer.timeout.connect(populate)
+            timer.start(1000)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def mobile_back(self):
+        if self.drawer.isVisible():
+            self.drawer.dismiss()
+        elif self.view == "hub" and self.hub_stack.currentIndex() == 1:
+            self.hub_stack.setCurrentIndex(0)
+        elif self.view == "activity_bill":
+            self.open_activity()
+        elif self.view != "hub":
+            self.open_hub(self.hub_id)
+        else:
+            return False
+        return True
+
+    def keyPressEvent(self, event):
+        if self.mobile and event.key() in (Qt.Key.Key_Back, Qt.Key.Key_Escape) and self.mobile_back():
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.mobile and hasattr(self, "drawer") and self.drawer.isVisible():
+            self.drawer.fit()
+
     def start_refresh(self):
         if self.quitting or self.worker:
             return
         self.worker = RefreshThread(self.store)
         if self.mobile:
-            self.worker.progress.connect(lambda message: self.statusBar().showMessage(message))
+            self.refresh_button.setText("Refreshing…")
+            self.feed_status.setText("Starting refresh…")
+            self.worker.progress.connect(self.feed_status.setText)
         else:
             self.worker.progress.connect(self.feed_status.setText)
         self.worker.result.connect(self.refresh_done)
@@ -345,6 +433,8 @@ class Window(QMainWindow):
         if self.quitting:
             return
         self.sync_errors = errors
+        if self.mobile:
+            self.refresh_button.setText("Refresh")
         self.refresh_button.setEnabled(True)
         self.update_feed_status()
         if self.view == "hub":
@@ -355,6 +445,8 @@ class Window(QMainWindow):
             self.open_filings()
         elif self.view == "activity":
             self.open_activity()
+        if self.mobile:
+            return
         if count:
             message = f"{count} new legislative {'action' if count == 1 else 'actions'}."
             self.statusBar().showMessage(message, 10000)
@@ -392,6 +484,9 @@ class Window(QMainWindow):
             self.hide()
 
     def closeEvent(self, event):
+        if self.mobile and not self.quitting and self.mobile_back():
+            event.ignore()
+            return
         if not self.mobile and not self.quitting and QSystemTrayIcon.isSystemTrayAvailable():
             event.ignore()
             self.hide()
@@ -422,10 +517,23 @@ class Window(QMainWindow):
         if previous:
             self.deck.removeWidget(previous)
             previous.deleteLater()
+        if self.mobile:
+            page.layout().setContentsMargins(12, 8, 12, 8)
+            page.layout().setSpacing(6)
+            for area in page.findChildren(QScrollArea) + page.findChildren(QListWidget):
+                touch_scroll(area)
         self.breadcrumb.setText(breadcrumb)
         self.nav()
 
     def page_header(self, layout, title, subtitle, action=None):
+        if self.mobile:
+            title_row = QHBoxLayout()
+            title_row.addWidget(label(title, "heroTitle", True), 1)
+            if action:
+                title_row.addWidget(action)
+            layout.addLayout(title_row)
+            layout.addWidget(label(subtitle, "muted", True))
+            return
         hero, content = frame("hero", (22, 15, 22, 15), 4)
         content.addWidget(label(title, "heroTitle", True))
         line = QHBoxLayout()
@@ -433,8 +541,6 @@ class Window(QMainWindow):
         if action and not self.mobile:
             line.addWidget(action)
         content.addLayout(line)
-        if action and self.mobile:
-            content.addWidget(action, alignment=Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(hero)
 
     def open_hub(self, key):
@@ -459,6 +565,8 @@ class Window(QMainWindow):
         bar.setSpacing(10)
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search titles, summaries, and bill text")
+        if self.mobile:
+            self.search.setPlaceholderText("Search bills")
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(lambda: self.fill_bills())
         bar.addWidget(self.search, 1)
@@ -470,14 +578,25 @@ class Window(QMainWindow):
             bar.addWidget(self.status_filter)
         heading.addLayout(bar)
         if self.mobile:
-            heading.addWidget(self.status_filter)
+            filters = QWidget()
+            filter_layout = box(filters, gap=2)
+            filter_layout.addWidget(self.status_filter)
+            toggle = QPushButton("Filters")
+            toggle.setCheckable(True)
+            toggle.toggled.connect(filters.setVisible)
+            bar.addWidget(toggle)
+            heading.addWidget(filters)
+            filters.hide()
         options = QHBoxLayout()
         self.latest_text = QCheckBox("Latest published text only")
         self.latest_text.toggled.connect(lambda: self.fill_bills())
         options.addWidget(self.latest_text)
         options.addStretch()
         options.addWidget(button("Edit hub", lambda: self.hub_dialog(self.hub), "link"))
-        heading.addLayout(options)
+        if self.mobile:
+            filter_layout.addLayout(options)
+        else:
+            heading.addLayout(options)
         left, left_layout = frame("panel", (9, 13, 9, 8), 9)
         if not self.mobile:
             left.setMinimumWidth(300)
@@ -492,7 +611,11 @@ class Window(QMainWindow):
         self.results = QListWidget()
         self.results.setSpacing(3)
         self.results.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
-        self.results.currentItemChanged.connect(self.select_bill)
+        if self.mobile:
+            self.results.itemClicked.connect(self.select_bill)
+            self.results.itemActivated.connect(self.select_bill)
+        else:
+            self.results.currentItemChanged.connect(self.select_bill)
         left_layout.addWidget(self.results, 1)
         right, self.detail = frame("panel", (0, 0, 0, 0), 0)
         if self.mobile:
@@ -500,7 +623,6 @@ class Window(QMainWindow):
             self.hub_stack.addWidget(left)
             self.hub_stack.addWidget(right)
             self.hub_stack.currentChanged.connect(lambda index: toolbar.setVisible(index == 0))
-            self.results.itemClicked.connect(lambda _: self.hub_stack.setCurrentIndex(1))
             outer.addWidget(self.hub_stack, 1)
         else:
             body = QHBoxLayout()
@@ -531,9 +653,16 @@ class Window(QMainWindow):
             self.results.addItem(item)
             self.results.setItemWidget(item, card)
         self.results.blockSignals(False)
+        if self.mobile and not self.visible_bills:
+            item = QListWidgetItem("No matching bills. Try another search or filter.")
+            item.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.results.addItem(item)
+            self.hub_stack.setCurrentIndex(0)
         if self.visible_bills:
             if not self.mobile or (keep and self.hub_stack.currentIndex() == 1):
                 self.results.setCurrentRow(index)
+                if self.mobile:
+                    self.select_bill(self.results.currentItem())
         else:
             self.active_bill = None
             self.clear_detail()
@@ -576,8 +705,8 @@ class Window(QMainWindow):
             widget.hide()
             widget.deleteLater()
 
-    def select_bill(self, current, previous):
-        if current is None:
+    def select_bill(self, current, previous=None):
+        if current is None or not self.visible_bills:
             return
         bill = self.visible_bills[self.results.row(current)]
         if bill["unread"]:
@@ -594,10 +723,14 @@ class Window(QMainWindow):
         area, layout = plain_scroll((21, 16, 21, 20), 11)
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         self.detail.addWidget(area)
+        if self.mobile:
+            touch_scroll(area)
+            layout.setContentsMargins(12, 8, 12, 12)
         if self.mobile and self.view == "hub":
             layout.addWidget(button("← Back to bills", lambda: self.hub_stack.setCurrentIndex(0), "link"))
         header = QHBoxLayout()
-        header.addWidget(label(f"{bill['bill_id']}   /   {bill['congress']}th CONGRESS", "eyebrow"))
+        congress_label = "Congress" if self.mobile else "CONGRESS"
+        header.addWidget(label(f"{bill['bill_id']}   /   {bill['congress']}th {congress_label}", "eyebrow", self.mobile))
         header.addStretch()
         header.addWidget(badge(bill["status"]))
         layout.addLayout(header)
@@ -623,20 +756,28 @@ class Window(QMainWindow):
             self.store.set_watched(bill["key"], checked)
             watch.setText("Watching" if checked else "Watch bill")
         watch.toggled.connect(set_watch)
-        row.addWidget(watch)
-        row.addStretch()
+        if not self.mobile:
+            row.addWidget(watch)
+            row.addStretch()
         official = button("Congress.gov ↗", lambda: safe_open(bill["source"]), "link") if bill["source"] else None
         if official and not self.mobile:
             row.addWidget(official)
         layout.addLayout(row)
-        if official and self.mobile:
-            layout.addWidget(official, alignment=Qt.AlignmentFlag.AlignLeft)
+        if self.mobile:
+            links = QHBoxLayout()
+            links.addWidget(watch)
+            if official:
+                links.addWidget(official)
+            layout.addLayout(links)
         latest, latest_layout = frame("hero", (12, 10, 12, 10), 3)
         latest_layout.addWidget(label(f"LATEST ACTION   ·   {display_date(bill['date'])}", "eyebrow"))
         latest_layout.addWidget(label(bill["latest"] or "No action published.", "", True))
         layout.addWidget(latest)
 
         tabs = QTabWidget()
+        if self.mobile:
+            tabs.tabBar().setUsesScrollButtons(True)
+            tabs.tabBar().setExpanding(False)
         layout.addWidget(tabs, 1)
         summary = QWidget()
         summary_layout = box(summary, (0, 11, 0, 0), 8)
@@ -757,6 +898,10 @@ class Window(QMainWindow):
                               alignment=Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(panel)
         layout.addStretch()
+        if self.mobile:
+            wrapper = QWidget()
+            box(wrapper).addWidget(scroll(page))
+            page = wrapper
         self.replace_page(page, "DMCA Bullshit  /  Public comments")
 
     def open_activity(self):
@@ -811,12 +956,14 @@ class Window(QMainWindow):
         self.hub_dialog()
 
     def hub_dialog(self, hub=None):
-        dialog = QDialog(self)
         heading = "Edit hub" if hub else "New hub"
-        dialog.setWindowTitle(heading)
-        if not self.mobile:
+        if self.mobile:
+            dialog, content = phone_dialog(self, heading)
+        else:
+            dialog = QDialog(self)
+            dialog.setWindowTitle(heading)
             dialog.setMinimumWidth(460)
-        content = box(dialog, (22, 19, 22, 19))
+            content = box(dialog, (22, 19, 22, 19))
         content.addWidget(label(heading, "sectionTitle"))
         name = QLineEdit(hub["name"] if hub else "")
         terms = QLineEdit(hub["phrases"] if hub else "")
@@ -847,11 +994,13 @@ class Window(QMainWindow):
 
     def edit_profile(self):
         profile = self.profile or {}
-        dialog = QDialog(self)
-        dialog.setWindowTitle("My profile")
-        if not self.mobile:
+        if self.mobile:
+            dialog, content = phone_dialog(self, "My profile")
+        else:
+            dialog = QDialog(self)
+            dialog.setWindowTitle("My profile")
             dialog.setMinimumWidth(525)
-        content = box(dialog, (22, 19, 22, 19), 12)
+            content = box(dialog, (22, 19, 22, 19), 12)
         content.addWidget(label("My profile", "sectionTitle"))
         content.addWidget(label("Your address stays on this device until you choose to place it in a letter.", "muted", True))
         form = QFormLayout()
@@ -924,11 +1073,13 @@ class Window(QMainWindow):
         if not offices:
             QMessageBox.information(self, "No offices found", "Check your state and district in My profile.")
             return
-        dialog = QDialog(self)
-        dialog.setWindowTitle(f"{stance.title()} {bill['bill_id']}")
-        if not self.mobile:
+        if self.mobile:
+            dialog, content = phone_dialog(self, f"{stance.title()} {bill['bill_id']}")
+        else:
+            dialog = QDialog(self)
+            dialog.setWindowTitle(f"{stance.title()} {bill['bill_id']}")
             dialog.setMinimumWidth(600)
-        content = box(dialog, (22, 18, 22, 18), 10)
+            content = box(dialog, (22, 18, 22, 18), 10)
         content.addWidget(label(f"{stance.title()} {bill['bill_id']}", "sectionTitle"))
         content.addWidget(label(stage.label, "muted", True))
         office_picker = QComboBox()
@@ -1054,7 +1205,7 @@ class Window(QMainWindow):
         outer = box(page, (21, 17, 21, 19), 14)
         self.page_header(outer, "Government directory", "U.S. House and Senate offices",
                          button("My profile", self.edit_profile))
-        bar = QHBoxLayout()
+        bar = QVBoxLayout() if self.mobile else QHBoxLayout()
         self.member_search = QLineEdit()
         self.member_search.setPlaceholderText("Search name, state code, or district")
         self.member_search.setClearButtonEnabled(True)
@@ -1067,7 +1218,8 @@ class Window(QMainWindow):
         outer.addLayout(bar)
         panel, layout = frame("panel", (12, 12, 12, 12), 4)
         self.member_list = QListWidget()
-        self.member_list.itemActivated.connect(self.member_detail)
+        if not self.mobile:
+            self.member_list.itemActivated.connect(self.member_detail)
         self.member_list.itemClicked.connect(self.member_detail)
         layout.addWidget(self.member_list)
         outer.addWidget(panel, 1)
@@ -1096,8 +1248,9 @@ class Window(QMainWindow):
             if term not in f"{member['name']} {place}".casefold():
                 continue
             suffix = " · ".join(filter(None, (member["chamber"], place, member["party"], member["phone"])))
-            item = QListWidgetItem(f"{member['name']}    /    {suffix}")
-            item.setSizeHint(QSize(0, self.member_list.fontMetrics().height() + 16))
+            separator = "\n" if self.mobile else "    /    "
+            item = QListWidgetItem(f"{member['name']}{separator}{suffix}")
+            item.setSizeHint(QSize(0, (2 if self.mobile else 1) * self.member_list.fontMetrics().height() + 16))
             item.setData(Qt.ItemDataRole.UserRole, member)
             self.member_list.addItem(item)
 
@@ -1105,11 +1258,13 @@ class Window(QMainWindow):
         member = item.data(Qt.ItemDataRole.UserRole)
         if not member:
             return
-        dialog = QDialog(self)
-        dialog.setWindowTitle(member["name"])
-        if not self.mobile:
+        if self.mobile:
+            dialog, content = phone_dialog(self, member["name"])
+        else:
+            dialog = QDialog(self)
+            dialog.setWindowTitle(member["name"])
             dialog.resize(640, 535)
-        content = box(dialog, (20, 17, 20, 17))
+            content = box(dialog, (20, 17, 20, 17))
         content.addWidget(label(member["name"], "sectionTitle"))
         content.addWidget(label(f"{member['chamber']} · {member['state']} · {member['party']}", "eyebrow"))
         layout_area, records = plain_scroll(gap=10)

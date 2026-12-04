@@ -44,9 +44,9 @@ SQLite lives under `${XDG_DATA_HOME:-~/.local/share}/constituent/`. The saved ad
 
 ## Android alpha
 
-Install the signed ARM64 APK from the [GitHub release](https://github.com/CallMeBakugo/constituent/releases/tag/v2.0.0) on Android 9 or newer. In Obtainium, add the [Constituent repository](https://github.com/CallMeBakugo/constituent) as a GitHub source and enable prereleases. The app starts with the bundled snapshot. Open the navigation menu and use **Refresh** to download official data and build the full bill-text index. The first refresh is best done over Wi-Fi.
+Install the signed ARM64 APK from the [GitHub release](https://github.com/CallMeBakugo/constituent/releases/tag/v2.1.0) on Android 9 or newer. In Obtainium, add the [Constituent repository](https://github.com/CallMeBakugo/constituent) as a GitHub source and enable prereleases. The app starts with the bundled snapshot. Tap **Menu** for hubs and civic tools. Tap **Refresh** at the top to check official sources and build the full bill-text index. The row beneath it shows the latest result and local time. Tap it for the last full refresh, which sources responded, and which need another try. The first refresh is best done over Wi-Fi.
 
-The APK uses package id `org.constituent.constituent`. Future APK updates over an existing install require the same signing key. The [Android build notes](packaging/android/README.md) describe the build and identify the bundled runtime sources.
+The APK uses package id `org.constituent.constituent`. **Moving from 2.0.0 to 2.1.0 requires a one-time uninstall.** The signing key changed. Uninstalling clears the phone’s local profile, hubs, watchlist, diary and downloaded records. Save anything you want to keep before removing the old version. Future releases using the new key can update in place. The [Android build notes](packaging/android/README.md) describe the build and identify the bundled runtime sources.
 
 ## Verify or refresh the snapshot
 

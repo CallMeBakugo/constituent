@@ -61,6 +61,9 @@ spec["app"].update({
     "android.numeric_version": str(major * 10000 + minor * 100 + patch),
     "android.release_artifact": "apk", "android.skip_update": "True",
 })
+android_sources = Path(sys.argv[1]).parent / "packaging/android"
+spec["app"]["p4a.hook"] = str(android_sources / "build_hook.py")
+spec["app"]["android.add_src"] = str(android_sources / "java")
 recipes = Path(spec["app"]["p4a.local_recipes"])
 from shutil import copytree
 pyside_recipe = recipes / "PySide6" / "__init__.py"

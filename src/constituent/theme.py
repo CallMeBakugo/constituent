@@ -119,7 +119,7 @@ DARK_BADGES = {
 }
 
 
-def apply_theme(app, theme):
+def apply_theme(app, theme, *, mobile=False):
     dark = theme == "dark"
     colors = {name: pair[dark] for name, pair in COLORS.items()}
     role = QPalette.ColorRole
@@ -142,4 +142,22 @@ def apply_theme(app, theme):
         f'QFrame#panel QLabel[stage="{stage}"] {{ background-color: {background}; color: {text}; }}'
         for stage, (background, text) in badges.items()
     ]
+    if mobile:
+        rules.append(Template("""
+QWidget {font-family: Roboto, sans-serif; font-size: 16px;}
+QLabel#appTitle {font-size: 20px; font-weight: 700;}
+QLabel#heroTitle, QLabel#billTitle {font-family: Roboto, sans-serif; font-size: 24px; font-weight: 700;}
+QLabel#sectionTitle {font-family: Roboto, sans-serif; font-size: 20px;}
+QLabel#eyebrow, QLabel#smallMuted, QLabel[stage] {font-size: 13px;}
+QPushButton, QFrame#panel QPushButton#link, QPushButton#link {min-height: 46px; padding: 0 10px;}
+QLineEdit, QComboBox {min-height: 44px; padding: 1px 10px;}
+QComboBox QAbstractItemView::item, QCheckBox {min-height: 46px;}
+QTabBar::tab {min-height: 46px; padding: 0 8px;}
+QFrame#sidebar QPushButton {min-height: 48px; padding: 0 12px; font-size: 17px;}
+QFrame#sidebar QLabel#navLabel {font-size: 13px;}
+QPushButton#drawerShade {background: rgba(0,0,0,135); border: none; border-radius: 0;}
+QPushButton#refreshStatus {color: ${link}; background: ${surface}; font-size: 14px;
+    border: none; border-radius: 0; border-bottom: 1px solid ${rule}; text-align: left; padding-left: 14px;}
+QFrame#panel {border-radius: 10px;}
+""").substitute(colors))
     app.setStyleSheet(STYLE.substitute(colors) + "\n".join(rules))

@@ -12,7 +12,7 @@ from constituent.ui import Window
 
 def main():
     # Use the device's trust anchors for government HTTPS requests.
-    os.environ.setdefault("SSL_CERT_DIR", "/system/etc/security/cacerts")
+    os.environ["SSL_CERT_FILE"] = str(Path(os.environ["ANDROID_PRIVATE"]) / "android-trust.pem")
     app = QApplication([])
     app.setApplicationName("Constituent")
     app.setStyle("Fusion")
