@@ -1,14 +1,22 @@
+<img src="docs/launcher.png" alt="Constituent Android launcher icon" width="104" height="104">
+
 # Constituent
 
-**Public alpha** · Linux desktop · Android ARM64 · MIT
+**Public alpha** · Android ARM64 · Linux desktop · MIT
 
 Constituent tracks U.S. federal bills and prepares constituent letters. It opens offline with 16,732 House and Senate bills from the 119th Congress, a 539-office congressional directory, and recent Foreign Intelligence Surveillance Court filings. The bundled records were retrieved on November 16, 2026.
 
-![Constituent in dark mode showing the Chat Control hub](docs/constituent-dark.png)
+## Android alpha
 
-## Install and run
+Install the signed ARM64 APK from the [GitHub release](https://github.com/CallMeBakugo/constituent/releases/tag/v2.1.1) on Android 9 or newer. In Obtainium, add the [Constituent repository](https://github.com/CallMeBakugo/constituent) as a GitHub source and enable prereleases. The app starts with the bundled snapshot. Tap **Menu** for hubs and civic tools. Tap **Refresh** at the top to check official sources and build the full bill-text index. The row beneath it shows the latest result and local time. Tap it for the last full refresh, which sources responded, and which need another try. The first refresh is best done over Wi-Fi.
 
-Requires Linux, Python 3.12 or newer, and a desktop session. Install the local wheel with [pipx](https://pipx.pypa.io/). pipx installs PySide6 and its Qt runtime with the app.
+The APK uses package id `org.constituent.constituent`. **Moving from 2.0.0 to 2.1.1 requires a one-time uninstall.** The signing key changed. Uninstalling clears the phone’s local profile, hubs, watchlist, diary and downloaded records. Save anything you want to keep before removing the old version. Future releases using the new key can update in place. The [Android build notes](packaging/android/README.md) describe the build and identify the bundled runtime sources.
+
+<img src="docs/constituent-android.png" alt="Phone bill list showing the Menu, Refresh and last refreshed time" width="320">
+
+## Install on Linux
+
+Requires Linux, Python 3.12 or newer, and a desktop session. Download the desktop wheel from the [2.0.0 desktop release](https://github.com/CallMeBakugo/constituent/releases/tag/v2.0.0) and install it with [pipx](https://pipx.pypa.io/). pipx installs PySide6 and its Qt runtime with the app.
 
 ```sh
 pipx install ./constituent-2.0.0-py3-none-any.whl
@@ -20,6 +28,8 @@ Dark mode is the default. Use **Switch to light mode** in the sidebar to change 
 With a system tray available, minimizing or closing the window keeps Constituent in the tray and its refresh schedule stays active. Click the tray icon or the desktop launcher to bring the window back. To exit, right-click the tray icon and choose **Quit Constituent**.
 
 Start with `constituent --offline` to skip automatic refresh. The **Refresh** button still works in this mode. For source development, extract the source archive and run `pipx install .` from its root, or run `PYTHONPATH=src python -m constituent --offline` with PySide6 already installed.
+
+![Constituent in dark mode showing the Chat Control hub](docs/constituent-dark.png)
 
 ## Track a bill and contact an office
 
@@ -41,12 +51,6 @@ The default letter bodies are in `${XDG_CONFIG_HOME:-~/.config}/constituent/temp
 On Linux the app refreshes on startup and every four hours while open, matching GovInfo’s stated bulk-update cadence. The first online refresh builds the offline text index. For the bundled Congress, the status archives are about 45 MB and the text archives are about 132 MB. The resulting SQLite cache takes roughly 390 MB. The bundled titles and summaries are available while the initial text download runs. Subsequent refreshes use conditional requests where the source provides cache validators. New actions in matched bills get an in-app badge and a notification when the session supports desktop notifications. A source failure leaves the previous cache available. Open the sync status to see refresh errors.
 
 SQLite lives under `${XDG_DATA_HOME:-~/.local/share}/constituent/`. The saved address is local and unencrypted, protected by the user’s filesystem permissions. Public-data refresh requests do not carry profile data. Opening a draft or copying a letter passes the text to the chosen application or the system clipboard.
-
-## Android alpha
-
-Install the signed ARM64 APK from the [GitHub release](https://github.com/CallMeBakugo/constituent/releases/tag/v2.1.1) on Android 9 or newer. In Obtainium, add the [Constituent repository](https://github.com/CallMeBakugo/constituent) as a GitHub source and enable prereleases. The app starts with the bundled snapshot. Tap **Menu** for hubs and civic tools. Tap **Refresh** at the top to check official sources and build the full bill-text index. The row beneath it shows the latest result and local time. Tap it for the last full refresh, which sources responded, and which need another try. The first refresh is best done over Wi-Fi.
-
-The APK uses package id `org.constituent.constituent`. **Moving from 2.0.0 to 2.1.1 requires a one-time uninstall.** The signing key changed. Uninstalling clears the phone’s local profile, hubs, watchlist, diary and downloaded records. Save anything you want to keep before removing the old version. Future releases using the new key can update in place. The [Android build notes](packaging/android/README.md) describe the build and identify the bundled runtime sources.
 
 ## Verify or refresh the snapshot
 
