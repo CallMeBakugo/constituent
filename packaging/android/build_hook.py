@@ -1,11 +1,18 @@
 """Adjust the generated Qt bootstrap immediately before Gradle packages the app."""
 
 from pathlib import Path
+from subprocess import run
 from xml.etree import ElementTree as ET
 
 
 def before_apk_assemble(toolchain):
     src = Path("src/main")
+    # Let Qt receive the first Android Back press. The pinned bootstrap
+    # otherwise consumes it before the active drawer or detail page can react.
+    activity = src / "java/org/kivy/android/PythonActivity.java"
+    if "long lastBackClick" in activity.read_text():
+        run(["patch", "--batch", "--forward", "-p0", "-i",
+             str(Path(__file__).with_name("qt-back.patch"))], check=True)
     android = "http://schemas.android.com/apk/res/android"
     ET.register_namespace("android", android)
     manifest = ET.parse(src / "AndroidManifest.xml")
