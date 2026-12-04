@@ -610,6 +610,9 @@ class Window(QMainWindow):
         left_layout.addLayout(row)
         self.results = QListWidget()
         self.results.setSpacing(3)
+        if self.mobile:
+            self.results.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            self.results.setResizeMode(QListWidget.ResizeMode.Adjust)
         self.results.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
         if self.mobile:
             self.results.itemClicked.connect(self.select_bill)
@@ -648,7 +651,10 @@ class Window(QMainWindow):
                 index = row
             card = self.bill_card(bill)
             item = QListWidgetItem()
-            item.setSizeHint(card.sizeHint())
+            size = card.sizeHint()
+            if self.mobile:
+                size.setWidth(0)  # Let the viewport control every card’s width.
+            item.setSizeHint(size)
             item.setData(Qt.ItemDataRole.AccessibleTextRole, f"{bill['bill_id']} {bill['title']} {bill['status']}")
             self.results.addItem(item)
             self.results.setItemWidget(item, card)
@@ -689,7 +695,7 @@ class Window(QMainWindow):
         content.addWidget(title)
         if bill["sponsors"]:
             sponsor = bill["sponsors"][0]["name"]
-            sponsor = label(sponsor, "smallMuted")
+            sponsor = label(sponsor, "smallMuted", self.mobile)
             sponsor.setToolTip(" · ".join(bill["committees"]))
             content.addWidget(sponsor)
         row = QHBoxLayout()
