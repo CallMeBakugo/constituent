@@ -10,14 +10,16 @@ from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QPainter, QPix
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton,
-    QScrollArea, QSizePolicy, QStackedWidget, QSystemTrayIcon, QTabWidget, QTextEdit,
+    QProgressBar, QScrollArea, QSizePolicy, QStackedWidget, QSystemTrayIcon, QTabWidget, QTextEdit,
     QVBoxLayout, QWidget,
 )
 
 from .advocacy import ensure_templates, letter, mailto
 from .agency import AGENCY_OPINIONS, RULEMAKING, comment_window
 from .legislation import EVENT_LABELS, action_kind, bill_stage
-from .mobile import NavigationDrawer, explain_failure, local_time, phone_dialog, refresh_summary, touch_scroll
+from .mobile import BillList, NavigationDrawer, explain_failure, local_time, phone_dialog, refresh_summary, touch_scroll
+from . import home
+from .pairing_ui import Task, sync_dialog
 from .office_data import bill_votes, official_contact
 from .sources import FISC_OPINIONS, GPO, HOUSE_LOOKUP
 from .store import STATUSES, STATES, now
@@ -74,6 +76,12 @@ def plain_scroll(margins=(0, 0, 0, 0), gap=12):
     return scroll(widget), box(widget, margins, gap)
 
 
+def office_link(title, url, layout):
+    parsed = QUrl(url or "")
+    if parsed.scheme() in {"http", "https"} and parsed.host() and not parsed.userInfo():
+        layout.addWidget(button(title, lambda: QDesktopServices.openUrl(parsed), "link"))
+
+
 def badge(status):
     item = label(status)
     item.setProperty("stage", status)
@@ -99,6 +107,7 @@ def safe_open(url):
 
 class RefreshThread(QThread):
     progress = Signal(str)
+    completion = Signal(int, int)
     result = Signal(int, list)
 
     def __init__(self, store):
@@ -107,7 +116,7 @@ class RefreshThread(QThread):
 
     def run(self):
         try:
-            count, errors = refresh(self.store, self.progress.emit)
+            count, errors = refresh(self.store, self.progress.emit, self.completion.emit)
         except Exception as error:
             count, errors = 0, [str(error)]
             try:
@@ -152,6 +161,7 @@ class Window(QMainWindow):
         self.active_bill = None
         self.worker = None
         self.office_workers = set()
+        self.home_pending = False
         self.quitting = False
         self.sync_errors = []
         self.setWindowTitle("Constituent")
@@ -211,6 +221,12 @@ class Window(QMainWindow):
             self.feed_status.setObjectName("refreshStatus")
             self.feed_status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             main_layout.addWidget(self.feed_status)
+        self.refresh_bar = QProgressBar()
+        self.refresh_bar.setAccessibleName("Refresh progress by source")
+        self.refresh_bar.setFixedHeight(7)
+        self.refresh_bar.setTextVisible(False)
+        self.refresh_bar.hide()
+        main_layout.addWidget(self.refresh_bar)
         self.deck = QStackedWidget()
         main_layout.addWidget(self.deck, 1)
 
@@ -267,11 +283,14 @@ class Window(QMainWindow):
         self.navigation.addSpacing(17)
         self.navigation.addWidget(label("CIVIC TOOLS", "navLabel"))
         for name, key, handler in (
+            ("Home", "home", self.open_home),
             ("Government directory", "directory", self.open_directory),
             ("What changed", "activity", self.open_activity),
             ("Civic diary", "diary", self.open_diary),
             ("My profile", "profile", self.edit_profile),
         ):
+            if key == "home" and not self.profile:
+                continue
             item = button(name, handler)
             item.setCheckable(True)
             item.setChecked(self.view == key)
@@ -415,13 +434,23 @@ class Window(QMainWindow):
         if self.mobile:
             self.refresh_button.setText("Refreshing…")
             self.feed_status.setText("Starting refresh…")
-            self.worker.progress.connect(self.feed_status.setText)
-        else:
-            self.worker.progress.connect(self.feed_status.setText)
+        self.refresh_percent = 0
+        self.refresh_bar.setValue(0)
+        self.refresh_bar.show()
+        self.worker.completion.connect(self.refresh_progress)
+        self.worker.progress.connect(self.refresh_message)
         self.worker.result.connect(self.refresh_done)
         self.worker.finished.connect(self.release_worker)
         self.refresh_button.setEnabled(False)
         self.worker.start()
+
+    def refresh_progress(self, done, total):
+        self.refresh_percent = done * 100 // total
+        self.refresh_bar.setValue(self.refresh_percent)
+        self.refresh_bar.setToolTip(f"{done} of {total} sources checked")
+
+    def refresh_message(self, message):
+        self.feed_status.setText(f"{self.refresh_percent}% · {message}")
 
     def release_worker(self):
         self.worker.deleteLater()
@@ -432,6 +461,7 @@ class Window(QMainWindow):
     def refresh_done(self, count, errors):
         if self.quitting:
             return
+        self.refresh_bar.hide()
         self.sync_errors = errors
         if self.mobile:
             self.refresh_button.setText("Refresh")
@@ -576,11 +606,13 @@ class Window(QMainWindow):
         self.status_filter.currentIndexChanged.connect(lambda: self.fill_bills())
         if not self.mobile:
             bar.addWidget(self.status_filter)
+            bar.addWidget(button("Status guide", self.status_guide, "link"))
         heading.addLayout(bar)
         if self.mobile:
             filters = QWidget()
             filter_layout = box(filters, gap=2)
             filter_layout.addWidget(self.status_filter)
+            filter_layout.addWidget(button("Bill status guide", self.status_guide, "link"))
             toggle = QPushButton("Filters")
             toggle.setCheckable(True)
             toggle.toggled.connect(filters.setVisible)
@@ -608,15 +640,14 @@ class Window(QMainWindow):
         self.count_label = label("", "smallMuted")
         row.addWidget(self.count_label)
         left_layout.addLayout(row)
-        self.results = QListWidget()
+        self.results = BillList() if self.mobile else QListWidget()
         self.results.setSpacing(3)
         if self.mobile:
             self.results.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
             self.results.setResizeMode(QListWidget.ResizeMode.Adjust)
         self.results.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
         if self.mobile:
-            self.results.itemClicked.connect(self.select_bill)
-            self.results.itemActivated.connect(self.select_bill)
+            self.results.chosen.connect(self.select_bill)
         else:
             self.results.currentItemChanged.connect(self.select_bill)
         left_layout.addWidget(self.results, 1)
@@ -680,6 +711,8 @@ class Window(QMainWindow):
 
     def bill_card(self, bill):
         card = QWidget()
+        if self.mobile:
+            card.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         content = box(card, (10, 8, 10, 8), 6)
         row = QHBoxLayout()
         row.addWidget(label(bill["bill_id"] + ("   •  New" if bill["unread"] else ""), "eyebrow"))
@@ -743,6 +776,7 @@ class Window(QMainWindow):
         layout.addWidget(label(bill["title"], "billTitle", True))
         stage = bill_stage(bill["actions"], bill["kind"], bill["status"] == "Enacted")
         layout.addWidget(label(stage.label, "strong", True))
+        layout.addWidget(button("What does this status mean?", self.status_guide, "link"))
         substitutes = bill.get("substitutes", [])
         if substitutes:
             layout.addWidget(label("Chamber amendment · " + " / ".join(substitutes), "eyebrow", True))
@@ -849,6 +883,24 @@ class Window(QMainWindow):
                 tabs.updateGeometry()
         tabs.currentChanged.connect(lambda _: fit_tab())
         fit_tab()
+
+    def status_guide(self):
+        from .legislation import STATUS_GUIDE
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Bill status guide")
+        if self.mobile:
+            dialog.resize(self.size())
+        else:
+            dialog.resize(500, 500)
+        outer = box(dialog, (16, 12, 16, 12))
+        outer.addWidget(label("Bill status guide", "heroTitle"))
+        area, content = plain_scroll(gap=8)
+        for term, meaning in STATUS_GUIDE.items():
+            content.addWidget(label(term, "strong"))
+            content.addWidget(label(meaning, "muted", True))
+        outer.addWidget(touch_scroll(area) if self.mobile else area)
+        outer.addWidget(button("Close", dialog.accept))
+        dialog.exec()
 
     def open_filings(self):
         self.view = "filings"
@@ -1008,7 +1060,7 @@ class Window(QMainWindow):
             dialog.setMinimumWidth(525)
             content = box(dialog, (22, 19, 22, 19), 12)
         content.addWidget(label("My profile", "sectionTitle"))
-        content.addWidget(label("Your address stays on this device until you choose to place it in a letter.", "muted", True))
+        content.addWidget(label("Your address is saved on this device. You can use it in a letter or send it to the Census Bureau from Home to find your districts.", "muted", True))
         form = QFormLayout()
         if self.mobile:
             form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
@@ -1064,7 +1116,9 @@ class Window(QMainWindow):
         accepted = dialog.exec() == QDialog.DialogCode.Accepted
         if accepted:
             self.nav()
-            if self.view == "directory":
+            if self.view == "home":
+                self.open_home()
+            elif self.view == "directory":
                 self.fill_directory()
         return accepted
 
@@ -1205,6 +1259,99 @@ class Window(QMainWindow):
             else:
                 dialog.deleteLater()
 
+    def start_task(self, task):
+        self.office_workers.add(task)
+        def finished():
+            self.office_workers.discard(task)
+            task.deleteLater()
+            if self.quitting and not self.worker and not self.office_workers:
+                self.finish_quit()
+        task.finished.connect(finished, Qt.ConnectionType.QueuedConnection)
+        task.start()
+
+    def open_home(self):
+        if not self.profile:
+            return
+        self.view = "home"
+        page = QWidget()
+        layout = box(page, (21, 17, 21, 19))
+        self.page_header(layout, "Home", "Offices serving your address")
+        area, rows = plain_scroll((8, 6, 8, 6), 9)
+        layout.addWidget(area)
+        rows.addWidget(label(self.profile["address"], "strong", True))
+        rows.addWidget(label("Look up this address with the U.S. Census Bureau to find state and local districts. Office directories receive only the state abbreviation.", "muted", True))
+        lookup = button("Look up my address" if not self.home_pending else "Looking up offices…", self.lookup_home)
+        lookup.setEnabled(not self.home_pending)
+        rows.addWidget(lookup)
+        result = self.store.get_setting("home_offices", {})
+        if result.get("address") == [self.profile["address"], self.profile["state"]]:
+            data = result["data"]
+            rows.addWidget(label(f"Matched {data['matched']} · Checked {data['date']}", "smallMuted", True))
+            if data["warning"]:
+                rows.addWidget(label(data["warning"], "muted", True))
+            for section in data["sections"]:
+                rows.addWidget(rule())
+                rows.addWidget(label(section["title"], "sectionTitle", True))
+                rows.addWidget(label(section["note"], "smallMuted", True))
+                office_link("Open directory ↗", section["url"], rows)
+                if not section["people"]:
+                    rows.addWidget(label("No named office match in the available roster. Check the directory for contacts.", "muted", True))
+                district_panel = QWidget()
+                district_rows = box(district_panel)
+                for person in section["people"]:
+                    target = district_rows if person["district"] else rows
+                    target.addWidget(label(f"{person['name']} · {person['role']}", "strong", True))
+                    if person["contact"]:
+                        contacts = label("\n".join(person["contact"]), "", True)
+                        contacts.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+                        target.addWidget(contacts)
+                    office_link("Office contact page ↗", person["url"], target)
+                if district_rows.count():
+                    more = QPushButton("Show other district offices")
+                    more.setCheckable(True)
+                    more.toggled.connect(district_panel.setVisible)
+                    rows.addWidget(label("These offices serve individual districts. Confirm your ward with the local directory.", "smallMuted", True))
+                    rows.addWidget(more)
+                    rows.addWidget(district_panel)
+                    district_panel.hide()
+                else:
+                    district_panel.deleteLater()
+        rows.addWidget(rule())
+        rows.addWidget(label("Congressional offices · profile district", "sectionTitle"))
+        for member in self.store.representatives(self.profile):
+            rows.addWidget(button(member["name"], lambda _, m=member: self.home_member(m)))
+            rows.addWidget(label(member.get("phone", ""), "muted"))
+        rows.addStretch()
+        self.replace_page(page, "Civic tools  /  Home")
+
+    def home_member(self, member):
+        item = QListWidgetItem()
+        item.setData(Qt.ItemDataRole.UserRole, member)
+        self.member_detail(item)
+
+    def lookup_home(self):
+        if self.home_pending:
+            return
+        profile = dict(self.profile)
+        self.home_pending = True
+        self.open_home()
+        task = Task(self, lambda _: home.lookup(profile))
+        def finish(data=None, error=None):
+            self.home_pending = False
+            if self.quitting:
+                return
+            identity = [profile["address"], profile["state"]]
+            if identity == [self.profile["address"], self.profile["state"]]:
+                if data:
+                    self.store.set_setting("home_offices", {"address": identity, "data": data})
+                if self.view == "home":
+                    self.open_home()
+                    if error:
+                        QMessageBox.information(self, "Home lookup", error)
+        task.result.connect(finish, Qt.ConnectionType.QueuedConnection)
+        task.error.connect(lambda error: finish(error=error), Qt.ConnectionType.QueuedConnection)
+        self.start_task(task)
+
     def open_directory(self):
         self.view = "directory"
         page = QWidget()
@@ -1303,6 +1450,7 @@ class Window(QMainWindow):
         page = QWidget()
         content = box(page, (21, 17, 21, 19), 14)
         self.page_header(content, "Civic diary", "Your advocacy activity, stored locally")
+        content.addWidget(button("Sync over Wi-Fi", lambda: sync_dialog(self)))
         panel, panel_layout = frame("panel", (16, 12, 16, 12))
         area, rows = plain_scroll(gap=9)
         panel_layout.addWidget(area)

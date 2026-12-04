@@ -2,14 +2,16 @@
 
 from datetime import datetime
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QPersistentModelIndex, Qt, Signal
 from PySide6.QtWidgets import (
-    QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QScroller,
+    QApplication, QListWidget, QListWidgetItem, QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QScroller,
     QSizePolicy, QVBoxLayout, QWidget,
 )
 
 
 def touch_scroll(area):
+    if isinstance(area, BillList):
+        return area
     QScroller.grabGesture(area.viewport(), QScroller.ScrollerGestureType.TouchGesture)
     return area
 
@@ -115,6 +117,8 @@ class NavigationDrawer(QWidget):
         entry("New hub", owner.new_hub)
         items.addSpacing(12)
         heading("CIVIC TOOLS")
+        if owner.profile:
+            entry("Home", owner.open_home, owner.view == "home")
         entry("Government directory", owner.open_directory, owner.view == "directory")
         entry("What changed", owner.open_activity, owner.view.startswith("activity"))
         entry("Civic diary", owner.open_diary, owner.view == "diary")
@@ -154,3 +158,61 @@ def phone_dialog(owner, title):
     content.setSpacing(10)
     content.setAlignment(Qt.AlignmentFlag.AlignTop)
     return dialog, content
+
+
+class BillList(QListWidget):
+    """Drive the kinetic scroller directly so ending a swipe never opens a bill."""
+    chosen = Signal(QListWidgetItem)
+
+    def __init__(self):
+        super().__init__()
+        self.viewport().setAttribute(Qt.WidgetAttribute.WA_AcceptTouchEvents)
+        self.scroller = QScroller.scroller(self.viewport())
+        self.origin = None
+        self.tap = False
+        self.itemActivated.connect(self.chosen)
+
+    def pointer(self, phase, position):
+        if phase == QScroller.Input.InputPress:
+            self.tap = self.scroller.state() == QScroller.State.Inactive
+            self.origin = position
+            self.start_row = QPersistentModelIndex(self.indexAt(position.toPoint()))
+        elif self.origin is None:
+            return
+        elif (position - self.origin).manhattanLength() >= QApplication.startDragDistance():
+            self.tap = False
+        self.scroller.handleInput(phase, position)
+        if phase == QScroller.Input.InputRelease:
+            index = self.indexAt(position.toPoint())
+            activate = self.tap and index.isValid() and index == self.start_row
+            self.origin = None
+            if activate:
+                self.setCurrentRow(index.row())
+                self.chosen.emit(self.item(index.row()))
+
+    def viewportEvent(self, event):
+        kind = event.type()
+        if kind == QEvent.Type.TouchCancel:
+            self.origin = None
+            self.tap = False
+            self.scroller.stop()
+            return True
+        phases = {QEvent.Type.TouchBegin: QScroller.Input.InputPress,
+                  QEvent.Type.TouchUpdate: QScroller.Input.InputMove,
+                  QEvent.Type.TouchEnd: QScroller.Input.InputRelease}
+        if kind in phases:
+            points = event.points()
+            if len(points) != 1:
+                self.tap = False
+            if points:
+                self.pointer(phases[kind], points[0].position())
+            event.accept()
+            return True
+        mouse = {QEvent.Type.MouseButtonPress: QScroller.Input.InputPress,
+                 QEvent.Type.MouseMove: QScroller.Input.InputMove,
+                 QEvent.Type.MouseButtonRelease: QScroller.Input.InputRelease}
+        if kind in mouse and (event.button() == Qt.MouseButton.LeftButton or self.origin is not None):
+            if event.source() == Qt.MouseEventSource.MouseEventNotSynthesized:
+                self.pointer(mouse[kind], event.position())
+            return True
+        return super().viewportEvent(event)

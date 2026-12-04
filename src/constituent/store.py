@@ -127,6 +127,10 @@ class Store:
                 self.set_setting("court_filings", seed.get("filings", []), db)
                 for url, validators in seed.get("validators", {}).items():
                     self.set_setting(url, validators, db)
+            if "sync_id" not in {c[1] for c in db.execute("PRAGMA table_info(diary)")}:
+                db.execute("ALTER TABLE diary ADD COLUMN sync_id TEXT")
+                db.execute("CREATE UNIQUE INDEX diary_sync_id ON diary(sync_id)")
+            db.execute("UPDATE diary SET sync_id=lower(hex(randomblob(16))) WHERE sync_id IS NULL")
             self.migrate_v2(db)
             if not self.get_setting("full_text_hubs", False, db=db):
                 db.executemany(
@@ -428,12 +432,12 @@ class Store:
 
     def diary(self):
         with self.connect() as db:
-            return list(db.execute("SELECT * FROM diary ORDER BY id DESC"))
+            return list(db.execute("SELECT * FROM diary ORDER BY julianday(created) DESC, sync_id DESC"))
 
     def log(self, bill, official, stance, status):
         with self.connect() as db:
             return db.execute(
-                "INSERT INTO diary(created,bill,official,stance,status) VALUES (?,?,?,?,?)",
+                "INSERT INTO diary(created,bill,official,stance,status,sync_id) VALUES (?,?,?,?,?,lower(hex(randomblob(16))))",
                 (now(), bill, official, stance, status),
             ).lastrowid
 

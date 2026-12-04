@@ -32,7 +32,10 @@ class RefreshReportTest(TestCase):
                 self.assertTrue(last_full)
                 self.assertEqual(store.get_setting("refresh_report")["failed"], [])
                 failures.add(SENATE_XML)
-                refresh(store)
+                samples = []
+                refresh(store, completion=lambda done, total: samples.append((done, total)))
+                total = samples[0][1]
+                self.assertEqual(samples, [(done, total) for done in range(total+1)])
                 report = Store(path).get_setting("refresh_report")
                 self.assertIn("House bills", report["ok"])
                 self.assertEqual(report["failed"], ["Senate directory — timed out"])

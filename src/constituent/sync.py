@@ -20,11 +20,14 @@ def archive_url(congress, kind):
     return f"{GPO}/{congress}/{kind}/BILLSTATUS-{congress}-{kind}.zip"
 
 
-def refresh_bill_text(store, congress, progress, checked):
+def sessions_for(congress):
     first_year = 1789 + (congress - 1) * 2
-    sessions = (1, 2) if date.today().year > first_year else (1,)
+    return (1, 2) if date.today().year > first_year else (1,)
+
+
+def refresh_bill_text(store, congress, progress, checked):
     errors = []
-    for session in sessions:
+    for session in sessions_for(congress):
         for kind, chamber in (("hr", "House"), ("s", "Senate")):
             url = text_archive_url(congress, session, kind)
             progress(f"Checking {chamber.lower()} bill text · session {session}…")
@@ -43,17 +46,27 @@ def refresh_bill_text(store, congress, progress, checked):
     return errors
 
 
-def refresh(store, progress=lambda message: None):
+def refresh(store, progress=lambda message: None, completion=lambda done, total: None):
     store.set_setting("refresh_report", {"state": "started", "time": now()})
     checked = []
     congress = current_congress()
     errors = []
-    for cached_congress in sorted(store.cached_congresses() | {congress}, reverse=True):
-        errors.extend(refresh_bill_text(store, cached_congress, progress, checked))
+    congresses = sorted(store.cached_congresses() | {congress}, reverse=True)
+    total = 5 + sum(2 * len(sessions_for(c)) for c in congresses)
+    started = 0
+
+    def step(message):
+        nonlocal started
+        completion(started, total)
+        progress(message)
+        started += 1
+
+    for cached_congress in congresses:
+        errors.extend(refresh_bill_text(store, cached_congress, step, checked))
     count = 0
     for kind, chamber in (("hr", "House"), ("s", "Senate")):
         url = archive_url(congress, kind)
-        progress(f"Checking {chamber.lower()} bills…")
+        step(f"Checking {chamber.lower()} bills…")
         try:
             key = "legislative-stages-v2:" + url
             archive, validators = fetch(url, store.get_setting(key))
@@ -67,7 +80,7 @@ def refresh(store, progress=lambda message: None):
             checked.append(f"{chamber} bills")
         except Exception as error:
             errors.append(f"{chamber} bills — {error}")
-    progress("Checking congressional directory…")
+    step("Checking House directory…")
     try:
         roster, _ = fetch(HOUSE_XML)
         page, _ = fetch(HOUSE_SITES)
@@ -77,6 +90,7 @@ def refresh(store, progress=lambda message: None):
         checked.append("House directory")
     except Exception as error:
         errors.append(f"House directory — {error}")
+    step("Checking Senate directory…")
     try:
         roster, validators = fetch(SENATE_XML, store.get_setting(SENATE_XML))
         if roster is not None:
@@ -87,7 +101,7 @@ def refresh(store, progress=lambda message: None):
         checked.append("Senate directory")
     except Exception as error:
         errors.append(f"Senate directory — {error}")
-    progress("Checking FISA Court filings…")
+    step("Checking FISA Court filings…")
     try:
         page, validators = fetch(FISC_OPINIONS, store.get_setting(FISC_OPINIONS))
         if page is not None:
@@ -104,4 +118,5 @@ def refresh(store, progress=lambda message: None):
                           "ok": checked, "failed": errors, "new_actions": count}, db)
         if not errors:
             store.set_setting("last_sync", finished, db)
+    completion(total, total)
     return count, errors

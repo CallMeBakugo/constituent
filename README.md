@@ -8,18 +8,18 @@ Constituent tracks U.S. federal bills and prepares constituent letters. It opens
 
 ## Android alpha
 
-Install the signed ARM64 APK from the [GitHub release](https://github.com/CallMeBakugo/constituent/releases/tag/v2.1.1) on Android 9 or newer. In Obtainium, add the [Constituent repository](https://github.com/CallMeBakugo/constituent) as a GitHub source and enable prereleases. The app starts with the bundled snapshot. Tap **Menu** for hubs and civic tools. Tap **Refresh** at the top to check official sources and build the full bill-text index. The row beneath it shows the latest result and local time. Tap it for the last full refresh, which sources responded, and which need another try. The first refresh is best done over Wi-Fi.
+Install the signed ARM64 APK from the [GitHub release](https://github.com/CallMeBakugo/constituent/releases/tag/v2.2.0) on Android 9 or newer. In Obtainium, add the [Constituent repository](https://github.com/CallMeBakugo/constituent) as a GitHub source and enable prereleases. The app starts with the bundled snapshot. Tap **Menu** for hubs and civic tools. Tap **Refresh** at the top to check official sources and build the full bill-text index. The row beneath it shows the percentage of source checks completed during a refresh. Each source can take a different amount of time. When finished, it shows the result and local time. Tap it for the last full refresh, which sources responded, and which need another try. The first refresh is best done over Wi-Fi.
 
-The APK uses package id `org.constituent.constituent`. **Moving from 2.0.0 to 2.1.1 requires a one-time uninstall.** The signing key changed. Uninstalling clears the phone’s local profile, hubs, watchlist, diary and downloaded records. Save anything you want to keep before removing the old version. Future releases using the new key can update in place. The [Android build notes](packaging/android/README.md) describe the build and identify the bundled runtime sources.
+The APK uses package id `org.constituent.constituent`. **2.1.1 updates to 2.2.0 in place. Moving directly from 2.0.0 requires a one-time uninstall.** The signing key changed. Uninstalling clears the phone’s local profile, hubs, watchlist, diary and downloaded records. Save anything you want to keep before removing the old version. Future releases using the new key can update in place. The [Android build notes](packaging/android/README.md) describe the build and identify the bundled runtime sources.
 
 <img src="docs/constituent-android.png" alt="Phone bill list showing the Menu, Refresh and last refreshed time" width="320">
 
 ## Install on Linux
 
-Requires Linux, Python 3.12 or newer, and a desktop session. Download the desktop wheel from the [2.0.0 desktop release](https://github.com/CallMeBakugo/constituent/releases/tag/v2.0.0) and install it with [pipx](https://pipx.pypa.io/). pipx installs PySide6 and its Qt runtime with the app.
+Requires Linux, Python 3.12 or newer, and a desktop session. Download the desktop wheel from the [2.2.0 release](https://github.com/CallMeBakugo/constituent/releases/tag/v2.2.0) and install it with [pipx](https://pipx.pypa.io/). pipx installs PySide6 and its Qt runtime with the app.
 
 ```sh
-pipx install ./constituent-2.0.0-py3-none-any.whl
+pipx install ./constituent-2.2.0-py3-none-any.whl
 constituent
 ```
 
@@ -40,6 +40,22 @@ Start with `constituent --offline` to skip automatic refresh. The **Refresh** bu
 5. Use **Civic diary** to review the handoff and mark it sent after you submit it. The app has no access to your mail client's outbox or the office's form submission status.
 
 The default letter bodies are in `${XDG_CONFIG_HOME:-~/.config}/constituent/templates/`. They support `{{bill_id}}`, `{{bill_title}}`, `{{bill_stage}}`, `{{official_name}}`, `{{official_title}}`, `{{stance}}`, `{{user_name}}`, and `{{user_address}}`.
+
+## Home and local offices
+
+After saving **My profile**, open **Home** and choose **Look up my address**. Include your street, city, state, and ZIP. This action sends the address to the U.S. Census geocoder. The state roster lookup uses only the state abbreviation. The most recent result is saved on your device. Check the matched address before using an office contact. [Census Geocoder](https://geocoding.geo.census.gov/geocoder/Geocoding_Services_API.html) · [Open States rosters](https://open.pluralpolicy.com/data/legislator-csv/)
+
+Home shows legislative districts, county and municipal governments, available names, and published contact details. Where individual ward boundaries are unavailable, district offices are listed separately for confirmation with the local government. Local data and maps are bundled snapshots. The December 2026 snapshot includes council boundaries for Seattle, King County, and Nashville/Davidson County. [CivicPatch](https://github.com/CivicPatch/open-data/tree/0d50184ce9f910614ca3a867d705ee4f503e7d99) · [CISA .gov registry](https://github.com/cisagov/dotgov-data) · [Tennessee county executives](https://www.ctas.tennessee.edu/county-executives-and-mayors)
+
+## Sync your Civic Diary over Wi-Fi
+
+1. Connect the phone and Linux computer to the same local network. In **Civic diary** on the computer, select **Sync over Wi-Fi**, choose the local network interface and select **Start pairing**. Hosting uses the Linux OpenSSL command.
+2. On the phone, open **Civic diary → Sync over Wi-Fi**. Enter the displayed address (including its port) and pairing code, then tap **Sync now**.
+3. Both devices merge existing diary entries. Repeating a sync preserves each entry and its marked-sent status. A fresh code opens a new encrypted session. Pairing expires after three minutes and closes after a successful sync or when dismissed. The network must allow direct connections between the devices.
+
+Pairing is optional. The exchange includes diary entries only. Your address, draft letters and profile stay on their respective devices during sync.
+
+Open **Status guide** beside the bill filters, or **What does this status mean?** on a bill, for definitions of the stages and procedural votes.
 
 ## Official data and refresh
 

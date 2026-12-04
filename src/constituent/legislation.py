@@ -129,3 +129,14 @@ def bill_stage(actions, kind, enacted=False):
                     text = f"Passed {other} · {text}"
                 stage = Stage(status, text, chamber)
     return stage
+
+STATUS_GUIDE = {
+    "Proposed": "A member introduced the bill. This is the starting point for congressional consideration.",
+    "In Committee": "A committee has the bill for review. It can hold hearings, propose changes, or send it to the full chamber.",
+    "On Floor": "The app groups bills here once they reach the full House or Senate for possible action. A calendar or desk entry can precede any debate or vote.",
+    "Passed": "At least one chamber approved a version. Both chambers must agree on identical text before it can go to the president.",
+    "Failed": "A passage vote failed, or the president vetoed the bill. Check the timeline for later votes or an override.",
+    "Enacted": "The bill became law, through presidential signature, without signature under constitutional rules, or by a congressional veto override.",
+    "Motion blocked": "A procedural vote failed. For example, the Senate may decline to take up a measure. Check the timeline for the exact question voted on.",
+    "Presented to President": "Congress sent the agreed text to the president for action.",
+}

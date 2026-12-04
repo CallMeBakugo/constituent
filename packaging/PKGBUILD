@@ -1,12 +1,12 @@
-# Local Arch recipe. Build beside the released constituent-2.1.1.tar.gz.
+# Local Arch recipe. Build beside the released constituent-2.2.0.tar.gz.
 pkgname=constituent
-pkgver=2.1.1
+pkgver=2.2.0
 pkgrel=1
 pkgdesc='Local-first U.S. congressional bill tracking and advocacy'
 arch=('any')
 license=('MIT')
 depends=('python' 'pyside6' 'noto-fonts')
-optdepends=('libnotify: notifications when the system tray cannot display them')
+optdepends=('openssl: host a Civic Diary pairing session' 'libnotify: notifications when the system tray cannot display them')
 makedepends=('python-build' 'python-installer' 'python-setuptools' 'python-wheel')
 source=("$pkgname-$pkgver.tar.gz")
 sha256sums=('SKIP')
