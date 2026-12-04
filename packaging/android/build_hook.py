@@ -1,6 +1,7 @@
 """Adjust the generated Qt bootstrap immediately before Gradle packages the app."""
 
 from pathlib import Path
+from shutil import copytree
 from subprocess import run
 from xml.etree import ElementTree as ET
 
@@ -16,7 +17,11 @@ def before_apk_assemble(toolchain):
     android = "http://schemas.android.com/apk/res/android"
     ET.register_namespace("android", android)
     manifest = ET.parse(src / "AndroidManifest.xml")
-    manifest.find("application").set(f"{{{android}}}name", "org.constituent.mobile.ConstituentApplication")
+    copytree(Path(__file__).with_name("res"), src / "res", dirs_exist_ok=True)
+    app = manifest.find("application")
+    app.set(f"{{{android}}}icon", "@mipmap/ic_launcher")
+    app.set(f"{{{android}}}roundIcon", "@mipmap/ic_launcher")
+    app.set(f"{{{android}}}name", "org.constituent.mobile.ConstituentApplication")
     manifest.write(src / "AndroidManifest.xml", encoding="utf-8", xml_declaration=True)
 
     # The installer only extracts lib*.so into nativeLibraryDir. Python loads

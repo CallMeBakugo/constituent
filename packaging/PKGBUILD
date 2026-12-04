@@ -1,6 +1,6 @@
-# Local Arch recipe. Build beside the released constituent-2.1.0.tar.gz.
+# Local Arch recipe. Build beside the released constituent-2.1.1.tar.gz.
 pkgname=constituent
-pkgver=2.1.0
+pkgver=2.1.1
 pkgrel=1
 pkgdesc='Local-first U.S. congressional bill tracking and advocacy'
 arch=('any')
