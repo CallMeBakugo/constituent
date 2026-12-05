@@ -52,6 +52,80 @@ def district_key(value):
     return re.sub(r"\b0+(?=\d)", "", value.strip().casefold())
 
 
+def legislator_title(chamber, state):
+    if state == "DC":
+        return "D.C. Council member"
+    if state == "NE" or chamber == "upper":
+        return "State senator" if state != "PR" else "Puerto Rico senator"
+    if state in {"MD", "VA", "WV"}:
+        return "House of Delegates member"
+    if state in {"CA", "NJ", "NV", "NY", "WI"}:
+        return "State Assembly member"
+    return "State representative" if state != "PR" else "Puerto Rico representative"
+
+
+def state_person(row, state):
+    channels = []
+    for field, title in (("district_voice", "District phone"), ("capitol_voice", "Capitol phone"),
+                         ("email", "Email"), ("district_address", "District office address"),
+                         ("capitol_address", "Capitol office address")):
+        value = (row.get(field) or "").strip()
+        if value and not any(existing == value for _, existing in channels):
+            channels.append((title, value))
+    role = legislator_title(row["current_chamber"], state)
+    district = row.get("current_district") or ""
+    if district:
+        role += " · " + (f"District {district}" if district.isdecimal() else district)
+    return {"name": row["name"], "role": role, "district": False, "channels": channels,
+            "contact": [value for _, value in channels], "url": (row.get("links") or "").split(";")[0]}
+
+
+def federal_office(member):
+    state, district = member["state"], member["district"]
+    if member["chamber"] == "Senate":
+        title = f"U.S. senator · {state}, statewide"
+    else:
+        role = ("Resident commissioner" if state == "PR" else "U.S. House delegate"
+                if state in {"AS", "DC", "GU", "MP", "VI"} else "U.S. representative")
+        seat = "at large" if district in {"00", "0"} else f"District {district.lstrip('0')}" if district else ""
+        title = f"{role} · {state}" + (f", {seat}" if seat else "")
+    return {"name": member["name"], "role": title, "url": member.get("site"),
+            "form": member.get("form"), "channels": [(name, member[key]) for name, key in
+            (("Office phone", "phone"), ("Email", "email")) if member.get(key)]}
+
+
+def section_kind(section):
+    # Older saved exact matches predate typed jurisdictions and contact channels.
+    if section.get("kind"):
+        return section["kind"]
+    note = section.get("note", "")
+    if "State Legislative District" in note:
+        return "sldl" if "Lower" in note else "sldu"
+    return "county" if "county" in section["title"].lower() or "parish" in section["title"].lower() else "place"
+
+
+def office_role(person, state):
+    raw = person.get("role") or "Public office"
+    old = re.fullmatch(r"(Upper|Lower|Legislature) · (.+)", raw)
+    if old:
+        return legislator_title(old[1].lower(), state) + " · " + old[2]
+    return raw
+
+
+def contact_action(value):
+    # Contact strings originate in public directories. Only hand off a single
+    # phone number or email recipient, never arbitrary links or draft parameters.
+    if re.fullmatch(r"[A-Za-z0-9_.+'-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", value):
+        return "Email", "mailto:" + value
+    number = re.fullmatch(r"(\+?[\d(). -]+?)(?:\s*(?:ext\.?|x)\s*(\d{1,8}))?", value, re.I | re.ASCII)
+    if number:
+        digits = re.sub(r"[^0-9]", "", number[1])
+        if 7 <= len(digits) <= 15:
+            uri = "tel:" + ("+" if value.startswith("+") else "") + digits
+            return "Office phone", uri + (";ext=" + number[2] if number[2] else "")
+    return "Office contact", ""
+
+
 def lookup(profile):
     address = ", ".join(line.strip() for line in profile["address"].splitlines() if line.strip())
     params = urlencode({"address": address, "benchmark": 4, "vintage": 4, "format": "json"})
@@ -84,10 +158,9 @@ def lookup(profile):
                 single_chamber = state in {"DC", "NE"} and roster_chamber == "legislature"
                 citywide = state == "DC" and district in {"at-large", "chairman"}
                 if (roster_chamber == chamber or single_chamber) and (district in names - {""} or citywide):
-                    people.append({"name":row["name"], "role":f"{row['current_chamber'].title()} · {row['current_district']}", "district":False,
-                        "contact": list(dict.fromkeys(v for k in ("district_voice","capitol_voice","email","district_address","capitol_address") if (v := row.get(k)))),
-                        "url":(row.get("links") or "").split(";")[0]})
-            sections.append({"title":dist["NAME"], "note": layer, "url":STATE_SOURCE, "people":people})
+                    people.append(state_person(row, state))
+            sections.append({"title": dist["NAME"], "kind": "sldl" if chamber == "lower" else "sldu",
+                             "note": layer, "url": STATE_SOURCE, "people": people})
     directory = local_directory()
     places = geographies.get("Incorporated Places", [])
     areas = geographies.get("Counties", []) + places
@@ -119,7 +192,7 @@ def lookup(profile):
             if not matched and council.get("office"):
                 matched.append(council["office"])
             people = [p for p in people if not p["district"]] + matched
-        sections.append({"title":geo["NAME"], "note":note,
+        sections.append({"title":geo["NAME"], "kind":"county" if geo in geographies.get("Counties", []) else "place", "note":note,
                          "url":url or DIRECTORY, "people":people})
     return {"matched": match["matchedAddress"], "date": date.today().isoformat(),
             "sections":sections, "warning":warning}
@@ -150,7 +223,7 @@ def nearby_offices(state, zipcode):
             today = date.today().isoformat()
             people = [p for p in area.get("people", []) if (not p.get("end") or p["end"][:10]>=today[:len(p["end"][:10])])
                       and (not p.get("start") or p["start"][:10]<=today)]
-            yield name, area.get("url") or DIRECTORY, people
+            yield {"title": name, "kind": kind, "url": area.get("url") or DIRECTORY, "people": people}
         else:
             chamber = "upper" if kind=="sldu" else "lower"
             district = district_key(gid[2:])
@@ -158,7 +231,5 @@ def nearby_offices(state, zipcode):
             for row in data["rosters"].get(state, ()):
                 if row["current_chamber"] not in (chamber, "legislature") or district_key(row["current_district"]) != district:
                     continue
-                people.append({"name":row["name"], "role":row["current_chamber"].title() + " · " + row["current_district"],
-                               "contact":[row[k] for k in ("district_voice","capitol_voice","email") if row[k]],
-                               "url":row["links"].split(";")[0]})
-            yield name, STATE_SOURCE, people
+                people.append(state_person(row, state))
+            yield {"title": name, "kind": kind, "url": STATE_SOURCE, "people": people}

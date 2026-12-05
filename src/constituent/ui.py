@@ -1,5 +1,6 @@
 """Native Qt desktop interface for the local civic workspace."""
 
+from html import escape
 import json
 import sqlite3
 from datetime import date
@@ -123,7 +124,7 @@ class RefreshThread(QThread):
 
 
 class Window(QMainWindow):
-    def __init__(self, store, config, *, automatic_refresh=True, mobile=False, force_offline=False):
+    def __init__(self, store, config, *, automatic_refresh=True, mobile=False, force_offline=False, first_hub=None):
         super().__init__()
         self.store = store
         self.mobile = mobile
@@ -142,6 +143,7 @@ class Window(QMainWindow):
         self.worker = None
         self.office_workers = set()
         self.home_result = None
+        self.home_level = "Federal"
         self.home_pending = False
         self.retired = False
         self.quitting = False
@@ -230,7 +232,7 @@ class Window(QMainWindow):
             self.poll.start()
             QTimer.singleShot(2500, self.start_refresh)
         self.update_feed_status()
-        self.open_hub(1)
+        self.open_hub(first_hub[0]["id"] if first_hub else 1, initial=first_hub)
 
     def nav(self):
         if self.mobile:
@@ -424,6 +426,7 @@ class Window(QMainWindow):
         if self.mobile:
             self.refresh_button.setText("Refreshing…")
             self.feed_status.setText("Starting refresh…")
+            self.feed_status.setAccessibleName("Starting refresh")
         self.refresh_percent = 0
         self.refresh_bar.setValue(0)
         self.refresh_bar.show()
@@ -441,6 +444,8 @@ class Window(QMainWindow):
 
     def refresh_message(self, message):
         self.feed_status.setText(f"{self.refresh_percent}% · {message}")
+        if self.mobile:
+            self.feed_status.setAccessibleName(self.feed_status.text())
 
     def release_worker(self):
         self.worker.deleteLater()
@@ -568,11 +573,11 @@ class Window(QMainWindow):
         content.addLayout(line)
         layout.addWidget(hero)
 
-    def open_hub(self, key):
+    def open_hub(self, key, *, initial=None):
         self.hub_id = key
         self.view = "hub"
         self.active_bill = None
-        self.hub = next(hub for hub in self.store.hubs() if hub["id"] == key)
+        self.hub = initial[0] if initial is not None else next(hub for hub in self.store.hubs() if hub["id"] == key)
         page = QWidget()
         outer = box(page, (21, 17, 21, 19), 14)
         heading = outer
@@ -660,11 +665,11 @@ class Window(QMainWindow):
             body.addWidget(right, 6)
             outer.addLayout(body, 1)
         self.replace_page(page, f"Legislation hubs  /  {self.hub['name']}")
-        self.fill_bills()
+        self.fill_bills(preloaded=initial[1] if initial is not None else None)
 
-    def fill_bills(self, keep=None):
+    def fill_bills(self, keep=None, *, preloaded=None):
         status = self.status_filter.currentText() if self.status_filter.currentIndex() else ""
-        self.visible_bills = self.store.bills(self.hub["phrases"], self.search.text(), status,
+        self.visible_bills = preloaded if preloaded is not None else self.store.bills(self.hub["phrases"], self.search.text(), status,
                                               latest_only=self.latest_text.isChecked())
         congress = current_congress()
         self.visible_bills.sort(key=lambda bill: bill["congress"] != congress)
@@ -1292,85 +1297,175 @@ class Window(QMainWindow):
         task.finished.connect(finished, Qt.ConnectionType.QueuedConnection)
         task.start()
 
-    def open_home(self):
+    def open_home(self, level=None):
         if not self.profile:
             return
+        if level in ("Federal", "State", "Local"):
+            self.home_level = level
         self.view = "home"
+        state = self.profile["state"]
+        zipcode = self.profile.get("zip", "")
         page = QWidget()
         layout = box(page, (21, 17, 21, 19))
-        self.page_header(layout, "Home", "Offices serving your address")
-        area, rows = plain_scroll((8, 6, 8, 6), 9)
+        self.page_header(layout, "Home", "Your public offices · " + " ".join(filter(None, [state, zipcode])))
+        tabs = box(horizontal=True, gap=5)
+        for name in ("Federal", "State", "Local"):
+            tab = button(name, lambda _, n=name: self.open_home(n), "primary" if name == self.home_level else "")
+            tab.setCheckable(True)
+            tab.setChecked(name == self.home_level)
+            tabs.addWidget(tab, 1)
+        layout.addLayout(tabs)
+        area, rows = plain_scroll((2, 4, 2, 6), 9)
         layout.addWidget(area)
-        rows.addWidget(label(self.profile["address"] or " ".join((self.profile["state"], self.profile.get("zip", ""))), "strong", True))
-        zipcode = self.profile.get("zip", "")
-        if zipcode:
-            rows.addWidget(label("Possible offices for this ZIP", "sectionTitle"))
-            rows.addWidget(label("A ZIP can cross boundaries. Select a jurisdiction to see its published contacts. Local boundaries use the 2020 Census and state districts use the 2022 maps.", "muted", True))
-            for name, url, people in home.nearby_offices(self.profile["state"], zipcode):
-                rows.addWidget(button(name, lambda _, n=name, u=url, p=people: self.zip_area(n,u,p)))
-        lookup = button("Choose address for Census lookup" if not self.home_pending else "Looking up offices…", self.lookup_home)
-        lookup.setEnabled(not self.home_pending and not network.offline.is_set())
-        rows.addWidget(lookup)
-        result = self.home_result or self.store.get_setting("home_offices", {})
-        if result.get("data") and result.get("address", [None,None])[1] == self.profile["state"]:
-            data = result["data"]
-            rows.addWidget(label(f"Matched {data['matched']} · Checked {data['date']}", "smallMuted", True))
-            if data["warning"]:
-                rows.addWidget(label(data["warning"], "muted", True))
-            for section in data["sections"]:
-                rows.addWidget(rule())
-                rows.addWidget(label(section["title"], "sectionTitle", True))
-                rows.addWidget(label(section["note"], "smallMuted", True))
-                office_link("Open directory ↗", section["url"], rows)
-                if not section["people"]:
-                    rows.addWidget(label("No named office match in the available roster. Check the directory for contacts.", "muted", True))
-                district_panel = QWidget()
-                district_rows = box(district_panel)
-                for person in section["people"]:
-                    target = district_rows if person["district"] else rows
-                    target.addWidget(label(f"{person['name']} · {person['role']}", "strong", True))
-                    if person["contact"]:
-                        contacts = label("\n".join(person["contact"]), "", True)
-                        contacts.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-                        target.addWidget(contacts)
-                    office_link("Office contact page ↗", person["url"], target)
-                if district_rows.count():
-                    more = QPushButton("Show other district offices")
-                    more.setCheckable(True)
-                    more.toggled.connect(district_panel.setVisible)
-                    rows.addWidget(label("These offices serve individual districts. Confirm your ward with the local directory.", "smallMuted", True))
-                    rows.addWidget(more)
-                    rows.addWidget(district_panel)
-                    district_panel.hide()
-                else:
-                    district_panel.deleteLater()
-        rows.addWidget(rule())
-        rows.addWidget(label("Congressional offices · profile district", "sectionTitle"))
-        for member in self.store.representatives(self.profile):
-            rows.addWidget(button(member["name"], lambda _, m=member: self.home_member(m)))
-            rows.addWidget(label(member.get("phone", ""), "muted"))
+        rows.addWidget(label("Who to contact", "strong"))
+        guides = {
+            "Federal": "For a bill in Congress, contact your U.S. representative or either U.S. senator. Their offices can also help with a federal agency, such as Social Security or Veterans Affairs.",
+            "State": "For state laws, the state budget, or help reaching a state agency, contact a legislator for your state district.",
+            "Local": "For a pothole or trash pickup, start with local public works. For local ordinances or zoning, contact your city or town council. For county services or the county budget, start with the county office.",
+        }
+        rows.addWidget(label(guides[self.home_level], "muted", True))
+        if self.home_level == "Federal":
+            members = self.store.representatives(self.profile)
+            for member in sorted(members, key=lambda m: m["chamber"] != "House"):
+                card = self.home_office(rows, home.federal_office(member))
+                card.addWidget(button("Office details", lambda _, m=member: self.show_member(m)))
+            if not any(m["chamber"] == "House" for m in members):
+                rows.addWidget(label("No House office matches the district in your profile.", "muted", True))
+                rows.addWidget(button("Review profile district", self.edit_profile))
+        else:
+            self.home_jurisdictions(rows, state, zipcode)
         rows.addStretch()
         self.replace_page(page, "Civic tools  /  Home")
 
-    def zip_area(self, name, url, people):
-        from .privacy_ui import privacy_form
-        dialog, rows = privacy_form(self, name, self.mobile)
-        rows.addWidget(label(name, "sectionTitle", True))
-        office_link("Public directory", url, rows)
-        if not people:
-            rows.addWidget(label("No named office in the bundled roster. Check the public directory.", "muted", True))
-        for person in people:
-            rows.addWidget(label(f"{person['name']} · {person['role']}", "strong", True))
-            rows.addWidget(label("\n".join(person["contact"]), "", True))
-            office_link("Office website", person["url"], rows)
-        rows.addWidget(button("Close", dialog.accept))
-        dialog.exec()
-        dialog.deleteLater()
+    def home_office(self, rows, person):
+        card, contents = frame("panel", (12, 10, 12, 10), 4)
+        rows.addWidget(card)
+        contents.addWidget(label(home.office_role(person, self.profile["state"]), "strong", True))
+        contents.addWidget(label(person["name"], "sectionTitle", True))
+        channels = person.get("channels")
+        if channels is None:
+            channels = [(home.contact_action(value)[0], value) for value in person.get("contact", [])]
+        for title, value in channels:
+            _, target = home.contact_action(value)
+            if target:
+                self.home_link(contents, title, value, target)
+            else:
+                contents.addWidget(label(f"{title} · {value}", "muted", True))
+        site_label = "Office website"
+        if "form" in person and not person["form"] and not any(title == "Email" for title, _ in channels):
+            site_label = "Contact via office website"
+        for title, key in (("Contact form", "form"), (site_label, "url")):
+            host = network.https_host(person.get(key))
+            if host:
+                self.home_link(contents, title, host, person[key])
+        if not channels and not any(network.https_host(person.get(k)) for k in ("url", "form")):
+            contents.addWidget(label("Contact details are unavailable in this roster.", "muted", True))
 
-    def home_member(self, member):
-        item = QListWidgetItem()
-        item.setData(Qt.ItemDataRole.UserRole, member)
-        self.member_detail(item)
+        return contents
+
+    def home_link(self, rows, title, value, target):
+        # Allow long office addresses to wrap on a phone without changing the link.
+        text = escape(value).replace("@", "@&#8203;").replace(".", ".&#8203;")
+        link = QLabel(f'<a href="{escape(target, quote=True)}">{escape(title)} · {text}</a>')
+        link.setTextFormat(Qt.TextFormat.RichText)
+        link.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+        link.setOpenExternalLinks(False)
+        link.setAccessibleName(f"{title} · {value}")
+        link.setWordWrap(True)
+        link.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        if self.mobile:
+            link.setMinimumHeight(44)
+        link.linkActivated.connect(lambda _: QDesktopServices.openUrl(QUrl(target)))
+        rows.addWidget(link)
+
+    def home_jurisdictions(self, rows, state, zipcode):
+        result = self.home_result or self.store.get_setting("home_offices", {})
+        exact = result.get("data", {}) if result.get("address", [None, None])[1] == state else {}
+        kinds = ("sldu", "sldl") if self.home_level == "State" else ("place", "county")
+        sections = [s for s in exact.get("sections", []) if home.section_kind(s) in kinds]
+        if sections:
+            rows.addWidget(label(f"Address match · {exact['matched']} · {exact['date']}", "smallMuted", True))
+            if exact.get("warning"):
+                rows.addWidget(label(exact["warning"], "muted", True))
+            for section in sections:
+                self.home_section(rows, section)
+        else:
+            sections = list(home.nearby_offices(state, zipcode)) if zipcode else []
+            sections = [s for s in sections if s["kind"] in kinds]
+            if sections:
+                rows.addWidget(label("Possible matches for ZIP " + zipcode, "strong", True))
+                vintage = "2022 state district maps" if self.home_level == "State" else "2020 Census boundaries"
+                rows.addWidget(label(f"A ZIP can cross boundaries. Check your jurisdiction. Based on {vintage}.", "smallMuted", True))
+            else:
+                rows.addWidget(label("No bundled jurisdiction matches this ZIP. Review your profile or use an address for a closer match.", "muted", True))
+            titles = {"sldu": "State senate district", "sldl": "State house district",
+                      "place": "City or town", "county": "County or equivalent"}
+            if state in {"DC", "NE"}:
+                titles["sldu"] = titles["sldl"] = "Legislative district"
+            for kind in kinds:
+                choices = [s for s in sections if s["kind"] == kind]
+                if not choices:
+                    continue
+                rows.addWidget(label(titles[kind], "strong"))
+                if len(choices) == 1:
+                    self.home_section(rows, choices[0])
+                else:
+                    self.home_picker(rows, choices, titles[kind])
+        lookup = button("Looking up offices…" if self.home_pending else "Match a street address…", self.lookup_home)
+        lookup.setEnabled(not self.home_pending and not network.offline.is_set())
+        rows.addWidget(lookup)
+
+    def home_picker(self, rows, choices, title):
+        picker = QComboBox()
+        picker.setAccessibleName(title)
+        picker.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        picker.setPlaceholderText("Choose your jurisdiction")
+        picker.addItems([s["title"] for s in choices])
+        picker.setCurrentIndex(-1)
+        rows.addWidget(picker)
+        container = QWidget()
+        container_rows = box(container)
+        rows.addWidget(container)
+
+        def select(index):
+            while container_rows.count():
+                old = container_rows.takeAt(0).widget()
+                old.hide()
+                old.deleteLater()
+            if index >= 0:
+                self.home_section(container_rows, choices[index])
+
+        picker.currentIndexChanged.connect(select)
+
+    def home_section(self, rows, section):
+        rows.addWidget(label(section["title"], "sectionTitle", True))
+        if section.get("note"):
+            rows.addWidget(label(section["note"], "smallMuted", True))
+        site = section.get("url")
+        if network.https_host(site):
+            self.home_link(rows, "Public directory", network.https_host(site), site)
+        people = section["people"]
+        if not people:
+            rows.addWidget(label("No officeholder listed in this roster. Check the public directory for current contacts.", "muted", True))
+        for person in people:
+            if not person.get("district"):
+                self.home_office(rows, person)
+        others = [p for p in people if p.get("district")]
+        if others:
+            more = QPushButton("Browse ward or district offices")
+            more.setCheckable(True)
+            rows.addWidget(more)
+            panel = QWidget()
+            contents = box(panel)
+            rows.addWidget(panel)
+            panel.hide()
+            def expand(checked):
+                if checked and not contents.count():
+                    contents.addWidget(label("Check your ward or district in the public directory.", "muted", True))
+                    for person in others:
+                        self.home_office(contents, person)
+                panel.setVisible(checked)
+            more.toggled.connect(expand)
 
     def lookup_home(self):
         if self.home_pending or not self.profile or network.offline.is_set():
@@ -1470,7 +1565,9 @@ class Window(QMainWindow):
             self.member_list.addItem(item)
 
     def member_detail(self, item):
-        member = item.data(Qt.ItemDataRole.UserRole)
+        self.show_member(item.data(Qt.ItemDataRole.UserRole))
+
+    def show_member(self, member):
         if not member:
             return
         if self.mobile:

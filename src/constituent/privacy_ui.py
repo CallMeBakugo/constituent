@@ -3,7 +3,7 @@ import fcntl
 import time
 from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QLabel,
-    QLineEdit, QMessageBox, QPushButton, QVBoxLayout, QWidget)
+    QLineEdit, QMessageBox, QProgressBar, QPushButton, QVBoxLayout, QWidget)
 from . import network
 from .pairing_ui import Task
 from .store import Store
@@ -29,6 +29,16 @@ def secret_field(layout, hint, pin=False):
     return field
 
 
+class SessionCheckBox(QCheckBox):
+    def __init__(self):
+        super().__init__("Remember until restart")
+        self.setObjectName("rememberSession")
+        self.setChecked(True)
+
+    def hitButton(self, point):
+        return self.rect().contains(point)
+
+
 class Workspace(QObject):
     screen_locked = Signal()
 
@@ -38,7 +48,7 @@ class Workspace(QObject):
         fcntl.flock(self.lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
         self.vault = Vault(path)
         self.config, self.mobile, self.offline = config, mobile, offline
-        self.window = self.job = None
+        self.window = self.job = self.preparing = None
         self.retired = []
         self.epoch = 0
         self.failed = 0
@@ -54,10 +64,17 @@ class Workspace(QObject):
         self.layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         self.layout.addWidget(QLabel("Constituent · Locked"))
         self.unlock_button = action(self.layout, "Unlock workspace", self.prompt)
-        action(self.layout, "Quit", QApplication.instance().quit)
+        self.quit_button = action(self.layout, "Quit", QApplication.instance().quit)
         self.message = QLabel("")
         self.message.setWordWrap(True)
         self.layout.addWidget(self.message)
+        self.busy = QProgressBar()
+        self.busy.setRange(0, 0)
+        self.busy.setTextVisible(False)
+        self.busy.setAccessibleName("Opening encrypted workspace")
+        self.busy.setFixedHeight(8)
+        self.layout.addWidget(self.busy)
+        self.busy.hide()
         self.screen_locked.connect(self.on_lock, Qt.ConnectionType.QueuedConnection)
         if ANDROID:
             from .android import bridge, Callback
@@ -76,7 +93,7 @@ class Workspace(QObject):
                 self.message.setText("Encryption is unfinished. Unlock to resume. The original database is still plaintext.")
             self.front.show()
         else:
-            self.open(None)
+            self.open(Store(self.vault.path))
 
     @Slot(bool)
     def screenSaver(self, active):
@@ -89,6 +106,9 @@ class Workspace(QObject):
 
     def signal_lock(self):
         self.epoch += 1
+        preparing = self.preparing
+        if preparing is not None:
+            preparing.lock()
         if self.window is not None and self.vault.enabled:
             self.window.store.lock()
         self.screen_locked.emit()
@@ -115,19 +135,20 @@ class Workspace(QObject):
         self.message.setText("Unlock to open your civic workspace.")
         self.front.show()
 
-    def open(self, key):
+    def open(self, store, *, first_hub=None, epoch=None):
         from .ui import Window
         if self.vault.enabled and ANDROID:
             from .android import request
             if request("locked") != b"\0":
+                store.lock()
                 raise ValueError("Unlock your phone first.")
-        epoch = self.epoch
-        store = Store(self.vault.path, key)
+        if epoch is None:
+            epoch = self.epoch
         window = Window(store, self.config, automatic_refresh=not self.mobile and not self.offline,
-                        mobile=self.mobile, force_offline=self.offline)
+                        mobile=self.mobile, force_offline=self.offline, first_hub=first_hub)
         window.privacy = self
         self.window = window
-        if key is not None and (epoch != self.epoch or (ANDROID and request("locked") != b"\0")):
+        if self.vault.enabled and (epoch != self.epoch or (ANDROID and request("locked") != b"\0")):
             self.on_lock()
             return
         window.show()
@@ -149,37 +170,56 @@ class Workspace(QObject):
             self.front.raise_()
             self.front.activateWindow()
 
-    def work(self, function, remembered=None):
+    def work(self, function, remembered=None, *, creating=False):
         if self.job:
             return
         epoch = self.epoch
         self.front.show()
         self.unlock_button.setEnabled(False)
-        self.message.setText("Opening and verifying the encrypted workspace…")
-        def run(_):
+        self.quit_button.setEnabled(False)
+        self.busy.show()
+        self.message.setText("Encrypting and verifying your workspace…" if creating else "Checking your unlock credential…")
+        def run(task):
             key = function()
             warning = ""
             if remembered is not None and self.vault.enabled and epoch == self.epoch:
                 try:
+                    task.progress.emit("Protecting the remembered session…")
                     self.vault.remember(key, remembered)
                 except ValueError:
                     warning = "Device session protection was unavailable. Your primary credential will be required again."
-            return key, warning
+            if epoch != self.epoch:
+                raise PermissionError("Device locked.")
+            task.progress.emit("Opening the encrypted database…")
+            store = Store(self.vault.path, key)
+            self.preparing = store
+            if epoch != self.epoch:
+                store.lock()
+                raise PermissionError("Device locked.")
+            task.progress.emit("Loading your first bill list…")
+            hub = store.hubs()[0]
+            return store, (hub, store.bills(hub["phrases"])), warning
         job = Task(self, run)
         self.job = job
         def success(result):
-            key, warning = result
+            store, first_hub, warning = result
             if epoch != self.epoch:
+                store.lock()
                 self.vault.forget()
                 return
             try:
-                self.open(key)
+                self.open(store, first_hub=first_hub, epoch=epoch)
                 self.failed = 0
                 if warning:
                     QMessageBox.information(self.window, "Session protection", warning)
             except Exception:
                 failure("")
         def failure(_):
+            if self.preparing is not None:
+                self.preparing.lock()
+            if self.epoch != epoch:
+                self.vault.forget()
+                return
             self.failed += 1
             self.retry_after = time.monotonic() + min(60, 2 ** min(6,self.failed-1))
             text = "Could not open the vault. Check the credential and try again."
@@ -187,13 +227,17 @@ class Workspace(QObject):
                 text += " Encryption is unfinished. The original database is still plaintext."
             self.message.setText(text)
             if not self.vault.enabled and self.window is None:
-                self.open(None)
+                self.open(Store(self.vault.path))
                 QMessageBox.information(self.window, "Vault setup", "Setup did not finish. Your existing workspace is available.")
         def finished():
+            self.preparing = None
+            self.busy.hide()
             self.job = None
             job.function = None
             job.deleteLater()
+            self.quit_button.setEnabled(True)
             self.unlock_button.setEnabled(True)
+        job.progress.connect(lambda text: self.message.setText(text) if epoch == self.epoch else None, Qt.ConnectionType.QueuedConnection)
         job.result.connect(success, Qt.ConnectionType.QueuedConnection)
         job.error.connect(failure, Qt.ConnectionType.QueuedConnection)
         job.finished.connect(finished, Qt.ConnectionType.QueuedConnection)
@@ -228,8 +272,7 @@ class Workspace(QObject):
         mode = self.vault.config()["mode"]
         field = secret_field(layout, "Session PIN" if session else "Primary PIN" if mode == "pin" else "App password", pin=bool(session) or mode=="pin")
         field.setVisible(bool(session) or mode != "device")
-        remember = QCheckBox("Remember until restart")
-        remember.setChecked(True)
+        remember = SessionCheckBox()
         layout.addWidget(remember)
         remember.setVisible(not session)
         quick = secret_field(layout, "Optional four-digit session PIN", pin=True)
@@ -349,8 +392,7 @@ def settings(window):
             confirm.setVisible(m != "device")
             secret.setPlaceholderText("New four-digit PIN" if m=="pin" else "New password · at least 12 characters")
         mode.currentIndexChanged.connect(changed)
-        remember = QCheckBox("Remember until restart")
-        remember.setChecked(True)
+        remember = SessionCheckBox()
         layout.addWidget(remember)
         pin = secret_field(layout, "Optional four-digit session PIN", pin=True)
         mode.currentIndexChanged.connect(lambda: pin.setVisible(mode.currentData()=="password"))
@@ -383,7 +425,7 @@ def settings(window):
             window.hide()
             workspace.window = None
             window.deleteLater()
-            workspace.work(lambda: vault.create(method, value), quick if remember.isChecked() else None)
+            workspace.work(lambda: vault.create(method, value), quick if remember.isChecked() else None, creating=True)
         action(layout, "Encrypt workspace", enable)
     action(layout, "Close", dialog.reject)
     dialog.exec()

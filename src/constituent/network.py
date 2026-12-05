@@ -1,9 +1,13 @@
 """One in-app internet policy for public downloads and redirects."""
+from functools import lru_cache
 import ipaddress
+import os
+from pathlib import Path
+import ssl
 import re
 from threading import Event
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, build_opener
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, build_opener
 
 offline = Event()
 
@@ -43,4 +47,15 @@ class SecureRedirect(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-opener = build_opener(SecureRedirect())
+@lru_cache(maxsize=1)
+def public_opener():
+    """Initialize TLS on first use, after Android has exported the app's trust anchors."""
+    private = os.environ.get("ANDROID_PRIVATE")
+    if not private:
+        return build_opener(SecureRedirect())
+    try:
+        context = ssl.create_default_context(cafile=str(Path(private) / "android-trust.pem"))
+    except OSError as error:
+        raise OSError("Android’s trusted certificate list could not be loaded. Restart Constituent and retry.") from error
+    context.set_alpn_protocols(["http/1.1"])
+    return build_opener(SecureRedirect(), HTTPSHandler(context=context))

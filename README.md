@@ -14,18 +14,18 @@ State and ZIP lookups run locally. Home shows possible jurisdictions with publis
 
 ## Android alpha
 
-Install the signed ARM64 APK from the [GitHub release](https://github.com/CallMeBakugo/constituent/releases/tag/v3.0.0) on Android 9 or newer. In Obtainium, add the [Constituent repository](https://github.com/CallMeBakugo/constituent) as a GitHub source and enable prereleases. The app starts with the bundled snapshot. Tap **Menu** for hubs and civic tools. Tap **Refresh** at the top to check official sources and build the full bill-text index. The row beneath it shows the percentage of source checks completed during a refresh. Each source can take a different amount of time. When finished, it shows the result and local time. Tap it for the last full refresh, which sources responded, and which need another try. The first refresh is best done over Wi-Fi.
+Install the signed ARM64 APK from the [GitHub release](https://github.com/CallMeBakugo/constituent/releases/tag/v3.0.1) on Android 9 or newer. In Obtainium, add the [Constituent repository](https://github.com/CallMeBakugo/constituent) as a GitHub source and enable prereleases. The app starts with the bundled snapshot. Tap **Menu** for hubs and civic tools. Tap **Refresh** at the top to check official sources and build the full bill-text index. The row beneath it shows the percentage of source checks completed during a refresh. Each source can take a different amount of time. When finished, it shows the result and local time. Tap it for the last full refresh, which sources responded, and which need another try. The first refresh is best done over Wi-Fi.
 
-The APK uses package id `org.constituent.constituent`. **2.1.1 and 2.2.0 update to 3.0.0 in place. Moving directly from 2.0.0 requires a one-time uninstall.** The signing key changed. Uninstalling clears the phone’s local profile, hubs, watchlist, diary and downloaded records. Save anything you want to keep before removing the old version. Future releases using the new key can update in place. The [Android build notes](packaging/android/README.md) describe the build and identify the bundled runtime sources.
+The APK uses package id `org.constituent.constituent`. **2.1.1, 2.2.0 and 3.0.0 update to 3.0.1 in place. Moving directly from 2.0.0 requires a one-time uninstall.** The signing key changed. Uninstalling clears the phone’s local profile, hubs, watchlist, diary and downloaded records. Save anything you want to keep before removing the old version. Future releases using the new key can update in place. The [Android build notes](packaging/android/README.md) describe the build and identify the bundled runtime sources.
 
 <img src="docs/constituent-android.png" alt="Phone bill list showing the Menu, Refresh and last refreshed time" width="320">
 
 ## Install on Linux
 
-Requires Linux, Python 3.12 or newer, and a desktop session. Download the desktop wheel from the [3.0.0 release](https://github.com/CallMeBakugo/constituent/releases/tag/v3.0.0) and install it with [pipx](https://pipx.pypa.io/). Choose the wheel matching your Python minor version (the example uses Python 3.14). Source builds are available for other Linux architectures. pipx installs PySide6 and its Qt runtime with the app.
+Requires Linux, Python 3.12 or newer, and a desktop session. Download the desktop wheel from the [3.0.1 release](https://github.com/CallMeBakugo/constituent/releases/tag/v3.0.1) and install it with [pipx](https://pipx.pypa.io/). Choose the wheel matching your Python minor version (the example uses Python 3.14). Source builds are available for other Linux architectures. pipx installs PySide6 and its Qt runtime with the app.
 
 ```sh
-pipx install ./constituent-3.0.0-cp314-cp314-linux_x86_64.whl
+pipx install ./constituent-3.0.1-cp314-cp314-linux_x86_64.whl
 constituent
 ```
 
@@ -49,7 +49,9 @@ The default letter bodies are in `${XDG_CONFIG_HOME:-~/.config}/constituent/temp
 
 ## Home and local offices
 
-Open **Home** to see candidate ZIP jurisdictions. Choose **Choose address for Census lookup → Send to Census** for a precise match. Saving the supplied address and result is optional. The public office roster is bundled. [Census Geocoder](https://geocoding.geo.census.gov/geocoder/Geocoding_Services_API.html) · [Open States](https://github.com/openstates/people)
+Choose **Federal**, **State** or **Local** for guidance on which office handles your issue. Each office card names the position and officeholder. Tap a published phone number, email address or contact form to open the corresponding app. When several districts share a ZIP, choose your jurisdiction or request a precise address match.
+
+Under **State** or **Local**, choose **Match a street address → Send to Census** for a precise match. Saving the supplied address and result is optional. The public office roster is bundled. [Census Geocoder](https://geocoding.geo.census.gov/geocoder/Geocoding_Services_API.html) · [Open States](https://github.com/openstates/people)
 
 Home shows legislative districts, county and municipal governments, available names, and published contact details. Where individual ward boundaries are unavailable, district offices are listed separately for confirmation with the local government. Local data and maps are bundled snapshots. The December 2026 snapshot includes council boundaries for Seattle, King County, and Nashville/Davidson County. [CivicPatch](https://github.com/CivicPatch/open-data/tree/0d50184ce9f910614ca3a867d705ee4f503e7d99) · [CISA .gov registry](https://github.com/cisagov/dotgov-data) · [Tennessee county executives](https://www.ctas.tennessee.edu/county-executives-and-mayors)
 

@@ -10,6 +10,7 @@ from . import diary_sync
 class Task(QThread):
     result = Signal(object)
     error = Signal(str)
+    progress = Signal(str)
     pairing = Signal(str, str)
 
     def __init__(self, parent, function):

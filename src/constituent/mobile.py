@@ -42,6 +42,8 @@ def refresh_summary(report, last_complete):
 
 def explain_failure(reason):
     text = reason.lower()
+    if "trusted certificate list" in text:
+        return "Android’s trusted certificates could not be loaded. Restart Constituent and retry."
     if "certificate" in text:
         return "The phone could not verify the source’s secure connection."
     if "timed out" in text or "timeout" in text:

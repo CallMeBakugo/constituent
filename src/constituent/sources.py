@@ -9,7 +9,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request
 
-from .network import check_request, opener
+from .network import check_request, public_opener
 from xml.etree import ElementTree as ET
 
 from .legislation import bill_stage
@@ -27,7 +27,7 @@ def fetch(url, validators=None, *, timeout=45):
     headers = {"User-Agent": "Constituent/0.2 (public congressional records)"}
     headers.update(validators or {})
     try:
-        with opener.open(Request(url, headers=headers), timeout=timeout) as response:
+        with public_opener().open(Request(url, headers=headers), timeout=timeout) as response:
             data = bytearray()
             while True:
                 check_request(url)

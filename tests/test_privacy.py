@@ -77,7 +77,7 @@ class PrivacyTest(unittest.TestCase):
         self.assertEqual(diary_sync.snapshot(self.store)["deleted"], [stale["entries"][0]["sync_id"]])
 
     def test_zip_is_local_and_constrained_to_state(self):
-        with patch.object(sources.opener, "open", side_effect=AssertionError):
+        with patch.object(sources, "public_opener", side_effect=AssertionError):
             self.assertEqual(home.district_candidates("NY","10003"), ["10","12"])
             self.assertFalse(home.district_candidates("AK","10003"))
             self.assertTrue(list(home.nearby_offices("NY","10003")))
@@ -89,7 +89,7 @@ class PrivacyTest(unittest.TestCase):
                 network.check_request(url)
         network.offline.set()
         try:
-            with patch.object(sources.opener,"open",side_effect=AssertionError):
+            with patch.object(sources,"public_opener",side_effect=AssertionError):
                 with self.assertRaises(OSError):
                     sources.fetch("https://www.house.gov/")
         finally:

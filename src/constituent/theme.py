@@ -152,6 +152,8 @@ QLabel#eyebrow, QLabel#smallMuted, QLabel[stage] {font-size: 13px;}
 QPushButton, QFrame#panel QPushButton#link, QPushButton#link {min-height: 46px; padding: 0 10px;}
 QLineEdit, QComboBox {min-height: 44px; padding: 1px 10px;}
 QComboBox QAbstractItemView::item, QCheckBox {min-height: 46px;}
+QCheckBox#rememberSession {min-height: 56px; spacing: 12px; font-size: 17px;}
+QCheckBox#rememberSession::indicator {width: 30px; height: 30px;}
 QTabBar::tab {min-height: 46px; padding: 0 8px;}
 QFrame#sidebar QPushButton {min-height: 48px; padding: 0 12px; font-size: 17px;}
 QFrame#sidebar QLabel#navLabel {font-size: 13px;}

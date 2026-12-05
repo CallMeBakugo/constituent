@@ -1,6 +1,5 @@
 """Android launcher for the shared Qt interface."""
 
-import os
 from pathlib import Path
 
 from PySide6.QtCore import QStandardPaths
@@ -10,8 +9,6 @@ from constituent.privacy_ui import Workspace
 
 
 def main():
-    # Use the device's trust anchors for government HTTPS requests.
-    os.environ["SSL_CERT_FILE"] = str(Path(os.environ["ANDROID_PRIVATE"]) / "android-trust.pem")
     app = QApplication([])
     app.setApplicationName("Constituent")
     app.setStyle("Fusion")
