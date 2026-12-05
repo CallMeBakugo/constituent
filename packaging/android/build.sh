@@ -18,6 +18,8 @@ if [[ ! -e "$ANDROID_SDK_ROOT/tools" && -x "$ANDROID_SDK_ROOT/cmdline-tools/late
   ln -s cmdline-tools/latest "$ANDROID_SDK_ROOT/tools"
 fi
 
+python "$repo/packaging/security/build-native.py" "$stage/security" --ndk "$ANDROID_SDK_ROOT/ndk/28.2.13676358"
+export CONSTITUENT_NATIVE_ANDROID="$stage/security/native-android"
 project="$stage/project"
 mkdir -p "$project/constituent" "$ANDROID_USER_HOME"
 cp "$repo/packaging/android/main.py" "$project/main.py"
@@ -28,6 +30,7 @@ cp "$repo/LICENSE" "$project/LICENSE.txt"
 cp "$repo/packaging/android/README.md" "$project/Android-runtime-notice.txt"
 mkdir -p "$project/licenses"
 cp "$repo/packaging/android/licenses/"*.txt "$project/licenses/"
+cp "$repo/packaging/security/"*LICENSE* "$project/licenses/"
 wheel_dir="$stage/runtime-wheels"
 mkdir -p "$wheel_dir"
 qt_wheel="$wheel_dir/$(basename "$PYSIDE_ANDROID_WHEEL")"
@@ -55,7 +58,7 @@ spec = ConfigParser(interpolation=None)
 spec.read("buildozer.spec")
 spec["app"].update({
     "title": "Constituent", "package.name": "constituent", "package.domain": "org.constituent",
-    "source.include_exts": "py,gz,png,txt", "source.exclude_dirs": "deployment,bin",
+    "source.include_exts": "py,gz,png,txt,md", "source.exclude_dirs": "deployment,bin",
     "version": version, "icon.filename": "icon.png", "orientation": "portrait",
     "android.permissions": "INTERNET", "android.allow_backup": "False",
     "android.numeric_version": str(major * 10000 + minor * 100 + patch),

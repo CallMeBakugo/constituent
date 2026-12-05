@@ -1,7 +1,8 @@
 """Adjust the generated Qt bootstrap immediately before Gradle packages the app."""
 
+import os
 from pathlib import Path
-from shutil import copytree
+from shutil import copyfile, copytree
 from subprocess import run
 from xml.etree import ElementTree as ET
 
@@ -22,6 +23,18 @@ def before_apk_assemble(toolchain):
     app.set(f"{{{android}}}icon", "@mipmap/ic_launcher")
     app.set(f"{{{android}}}roundIcon", "@mipmap/ic_launcher")
     app.set(f"{{{android}}}name", "org.constituent.mobile.ConstituentApplication")
+    app.set(f"{{{android}}}usesCleartextTraffic", "false")
+    app.set(f"{{{android}}}fullBackupContent", "false")
+    app.set(f"{{{android}}}dataExtractionRules", "@xml/constituent_backup_rules")
+    if not any(node.get(f"{{{android}}}name") == "org.constituent.mobile.CredentialActivity" for node in app.findall("activity")):
+        ET.SubElement(app, "activity", {f"{{{android}}}name": "org.constituent.mobile.CredentialActivity",
+                      f"{{{android}}}exported": "false", f"{{{android}}}excludeFromRecents": "true"})
+    archives = list(Path.cwd().glob("libs/arm64-v8a/libsqlite3.so")) + list(src.glob("jniLibs/arm64-v8a/libsqlite3.so"))
+    if not archives:
+        raise RuntimeError("Cannot identify the ARM64 JNI library directory.")
+    for location in archives:
+        for lib in Path(os.environ["CONSTITUENT_NATIVE_ANDROID"]).glob("*.so"):
+            copyfile(lib, location.parent/lib.name)
     manifest.write(src / "AndroidManifest.xml", encoding="utf-8", xml_declaration=True)
 
     # The installer only extracts lib*.so into nativeLibraryDir. Python loads

@@ -1,11 +1,9 @@
 """Resolve a user-requested address lookup and match public offices by jurisdiction."""
 
-import csv
 from datetime import date
 from functools import lru_cache
 import gzip
 from importlib.resources import files
-import io
 import json
 import re
 from urllib.parse import urlencode
@@ -72,12 +70,7 @@ def lookup(profile):
     sections = []
     geographies = match["geographies"]
     warning = ""
-    try:
-        raw, _ = fetch(f"https://data.openstates.org/people/current/{state.lower()}.csv", timeout=15)
-        officials = list(csv.DictReader(io.StringIO(raw.decode("utf-8-sig"))))
-    except (OSError, ValueError):
-        officials = []
-        warning = "The state roster was unavailable. Try the lookup again to update it."
+    officials = zip_offices()["rosters"].get(state, [])
     for layer, districts in geographies.items():
         if "State Legislative District" not in layer:
             continue
@@ -130,3 +123,42 @@ def lookup(profile):
                          "url":url or DIRECTORY, "people":people})
     return {"matched": match["matchedAddress"], "date": date.today().isoformat(),
             "sections":sections, "warning":warning}
+
+
+@lru_cache(maxsize=1)
+def zip_index():
+    raw = files("constituent").joinpath("zip-districts.json.gz").read_bytes()
+    return json.loads(gzip.decompress(raw))
+
+
+def district_candidates(state, zipcode):
+    return zip_index().get(state + zipcode, [])
+
+@lru_cache(maxsize=1)
+def zip_offices():
+    return json.loads(gzip.decompress(files("constituent").joinpath("zip-offices.json.gz").read_bytes()))
+
+
+def nearby_offices(state, zipcode):
+    data = zip_offices()
+    areas = data["zip"].get(state + zipcode, ())
+    for key in areas:
+        kind, gid = key.split("/")
+        name = data["areas"][key]
+        if kind in ("county", "place"):
+            area = local_directory()["areas"].get(gid, {})
+            today = date.today().isoformat()
+            people = [p for p in area.get("people", []) if (not p.get("end") or p["end"][:10]>=today[:len(p["end"][:10])])
+                      and (not p.get("start") or p["start"][:10]<=today)]
+            yield name, area.get("url") or DIRECTORY, people
+        else:
+            chamber = "upper" if kind=="sldu" else "lower"
+            district = district_key(gid[2:])
+            people = []
+            for row in data["rosters"].get(state, ()):
+                if row["current_chamber"] not in (chamber, "legislature") or district_key(row["current_district"]) != district:
+                    continue
+                people.append({"name":row["name"], "role":row["current_chamber"].title() + " · " + row["current_district"],
+                               "contact":[row[k] for k in ("district_voice","capitol_voice","email") if row[k]],
+                               "url":row["links"].split(";")[0]})
+            yield name, STATE_SOURCE, people

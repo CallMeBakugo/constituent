@@ -4,6 +4,8 @@ import gzip
 import json
 import os
 import sqlite3
+from threading import Condition
+from . import vault
 from contextlib import contextmanager
 from datetime import datetime
 from importlib.resources import files
@@ -70,8 +72,14 @@ def fts_terms(phrases):
 
 
 class Store:
-    def __init__(self, path):
+    def __init__(self, path, key=None):
         self.path = Path(path)
+        self.gate = Condition()
+        self.connections = set()
+        self.locked = False
+        self.key = bytearray(key) if key is not None else None
+        if self.key is None and vault.Vault(path).enabled:
+            raise PermissionError("Unlock the vault first.")
         with self.connect() as db:
             db.executescript("""
                 PRAGMA journal_mode=WAL;
@@ -110,6 +118,7 @@ class Store:
                     id TEXT PRIMARY KEY, state TEXT NOT NULL, chamber TEXT NOT NULL,
                     district TEXT NOT NULL, data TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS diary_deleted (sync_id TEXT PRIMARY KEY);
                 CREATE TABLE IF NOT EXISTS diary (
                     id INTEGER PRIMARY KEY, created TEXT NOT NULL, bill TEXT NOT NULL,
                     official TEXT NOT NULL, stance TEXT NOT NULL, status TEXT NOT NULL
@@ -164,13 +173,55 @@ class Store:
 
     @contextmanager
     def connect(self):
-        db = sqlite3.connect(self.path, timeout=30)
-        db.row_factory = sqlite3.Row
+        with self.gate:
+            if self.locked:
+                raise PermissionError("The vault is locked.")
+            db = vault.connection(self.path, self.key)
+            self.connections.add(db)
         try:
             with db:
                 yield db
+                if self.locked:
+                    raise PermissionError("The vault was locked during this operation.")
         finally:
-            db.close()
+            with self.gate:
+                self.connections.remove(db)
+                db.close()
+                self.gate.notify_all()
+
+    def lock(self):
+        with self.gate:
+            self.locked = True
+            if self.key is not None:
+                self.key[:] = bytes(len(self.key))
+                self.key = None
+            for db in self.connections:
+                db.interrupt()
+
+    def quiesce(self):
+        self.lock()
+        with self.gate:
+            self.gate.wait_for(lambda: not self.connections)
+
+    def delete_entry(self, entry):
+        with self.connect() as db:
+            db.execute("INSERT OR IGNORE INTO diary_deleted SELECT sync_id FROM diary WHERE id=?", (entry,))
+            db.execute("DELETE FROM diary WHERE id=?", (entry,))
+
+    def forget_profile(self):
+        with self.connect() as db:
+            db.execute("DELETE FROM settings WHERE key IN ('profile','home_offices')")
+            db.execute("DELETE FROM official_lookup")
+
+    def erase_private(self):
+        with self.connect() as db:
+            db.execute("INSERT OR IGNORE INTO diary_deleted SELECT sync_id FROM diary")
+            for table in ("diary", "watched", "activity", "official_lookup", "hubs"):
+                db.execute(f"DELETE FROM {table}")
+            db.execute("DELETE FROM settings WHERE key LIKE 'template:%' OR key='record_diary'")
+            db.execute("UPDATE bills SET unread=0")
+            db.execute("DELETE FROM settings WHERE key IN ('profile','home_offices')")
+            db.executemany("INSERT INTO hubs(name,description,phrases) VALUES (?,?,?)", HUBS)
 
     def get_setting(self, key, default=None, *, db=None):
         if db is None:

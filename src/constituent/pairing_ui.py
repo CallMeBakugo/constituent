@@ -31,7 +31,7 @@ def sync_dialog(owner):
     if owner.mobile:
         dialog.resize(owner.size())
     layout = QVBoxLayout(dialog)
-    introduction = QLabel("Connect both devices to the same Wi-Fi. Only Civic Diary entries and their sent status are shared.")
+    introduction = QLabel("Connect both devices to the same Wi-Fi. Only Civic Diary entries, their sent status and deletion markers are shared.")
     introduction.setWordWrap(True)
     layout.addWidget(introduction)
     stopped = Event()
@@ -43,7 +43,9 @@ def sync_dialog(owner):
         endpoint = QLineEdit()
         endpoint.setPlaceholderText("Computer address and port")
         code = QLineEdit()
-        code.setPlaceholderText("Pairing code")
+        code.setPlaceholderText("Six-digit pairing code")
+        code.setMaxLength(6)
+        code.setInputMethodHints(Qt.InputMethodHint.ImhDigitsOnly)
         layout.addWidget(endpoint)
         layout.addWidget(code)
     else:
@@ -73,7 +75,7 @@ def sync_dialog(owner):
         if owner.mobile:
             address, secret = endpoint.text(), code.text()
             def exchange(task):
-                diary_sync.join(owner.store, address, secret)
+                diary_sync.join(owner.store, address, secret, stopped)
                 return True
         else:
             address = networks.currentData()

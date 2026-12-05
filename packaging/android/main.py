@@ -6,8 +6,7 @@ from pathlib import Path
 from PySide6.QtCore import QStandardPaths
 from PySide6.QtWidgets import QApplication
 
-from constituent.store import Store
-from constituent.ui import Window
+from constituent.privacy_ui import Workspace
 
 
 def main():
@@ -18,8 +17,7 @@ def main():
     app.setStyle("Fusion")
     data = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation))
     data.mkdir(parents=True, exist_ok=True)
-    window = Window(Store(data / "constituent.sqlite3"), data, automatic_refresh=False, mobile=True)
-    window.show()
+    window = Workspace(data / "constituent.sqlite3", data, mobile=True)
     return app.exec()
 
 

@@ -3,7 +3,6 @@
 import json
 import sqlite3
 from datetime import date
-from urllib.parse import urlsplit
 
 from PySide6.QtCore import QEvent, QSize, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QPainter, QPixmap
@@ -18,7 +17,7 @@ from .advocacy import ensure_templates, letter, mailto
 from .agency import AGENCY_OPINIONS, RULEMAKING, comment_window
 from .legislation import EVENT_LABELS, action_kind, bill_stage
 from .mobile import BillList, NavigationDrawer, explain_failure, local_time, phone_dialog, refresh_summary, touch_scroll
-from . import home
+from . import home, network
 from .pairing_ui import Task, sync_dialog
 from .office_data import bill_votes, official_contact
 from .sources import FISC_OPINIONS, GPO, HOUSE_LOOKUP
@@ -78,8 +77,8 @@ def plain_scroll(margins=(0, 0, 0, 0), gap=12):
 
 def office_link(title, url, layout):
     parsed = QUrl(url or "")
-    if parsed.scheme() in {"http", "https"} and parsed.host() and not parsed.userInfo():
-        layout.addWidget(button(title, lambda: QDesktopServices.openUrl(parsed), "link"))
+    if network.https_host(url):
+        layout.addWidget(button(f"{title} · {parsed.host()}", lambda: QDesktopServices.openUrl(parsed), "link"))
 
 
 def badge(status):
@@ -96,11 +95,7 @@ def display_date(iso):
 
 
 def safe_open(url):
-    parsed = urlsplit(url)
-    if parsed.scheme not in {"https", "http"} or not parsed.hostname:
-        return False
-    host = parsed.hostname.lower()
-    if not (host.endswith(".gov") or host == "govinfo.gov"):
+    if not network.https_host(url).endswith(".gov"):
         return False
     return QDesktopServices.openUrl(QUrl(url))
 
@@ -122,46 +117,33 @@ class RefreshThread(QThread):
             try:
                 self.store.set_setting("refresh_report", {"state": "error", "time": now(),
                                        "ok": [], "failed": errors})
-            except sqlite3.Error:
+            except (sqlite3.Error, PermissionError):
                 pass  # The result signal must still release the refresh controls.
         self.result.emit(count, errors)
 
 
-class OfficeLookup(QThread):
-    contacts_ready = Signal(dict)
-    votes_ready = Signal(list)
-
-    def __init__(self, owner, bill, offices):
-        super().__init__(owner)
-        self.store, self.bill, self.offices = owner.store, bill, offices
-
-    def run(self):
-        from concurrent.futures import ThreadPoolExecutor
-        try:
-            with ThreadPoolExecutor(max_workers=4) as pool:
-                votes = pool.submit(bill_votes, self.store, self.bill, self.offices)
-                forms = pool.map(lambda office: official_contact(self.store, office), self.offices)
-                self.contacts_ready.emit(dict(zip((office["id"] for office in self.offices), forms)))
-                self.votes_ready.emit(votes.result())
-        except Exception:
-            self.votes_ready.emit([])
-
-
 class Window(QMainWindow):
-    def __init__(self, store, config, *, automatic_refresh=True, mobile=False):
+    def __init__(self, store, config, *, automatic_refresh=True, mobile=False, force_offline=False):
         super().__init__()
         self.store = store
         self.mobile = mobile
+        self.force_offline = force_offline
+        if force_offline or store.get_setting("offline", False):
+            network.offline.set()
+        else:
+            network.offline.clear()
         self.theme = store.get_setting("theme", DEFAULT_THEME)
         apply_theme(QApplication.instance(), self.theme, mobile=self.mobile)
-        self.templates = ensure_templates(config)
+        self.templates = ensure_templates(config, store if store.key is not None else None)
         self.profile = store.get_setting("profile")
         self.hub_id = 1
         self.view = "hub"
         self.active_bill = None
         self.worker = None
         self.office_workers = set()
+        self.home_result = None
         self.home_pending = False
+        self.retired = False
         self.quitting = False
         self.sync_errors = []
         self.setWindowTitle("Constituent")
@@ -288,6 +270,7 @@ class Window(QMainWindow):
             ("What changed", "activity", self.open_activity),
             ("Civic diary", "diary", self.open_diary),
             ("My profile", "profile", self.edit_profile),
+            ("Privacy", "privacy", self.privacy_settings),
         ):
             if key == "home" and not self.profile:
                 continue
@@ -303,6 +286,10 @@ class Window(QMainWindow):
         district_label = f"{region} · At large" if district == "00" else f"{region}-{district}"
         self.navigation.addWidget(label(district_label if region else "Set up your district in My profile", "navMeta", True))
         self.navigation.addWidget(label("Local workspace", "navMeta"))
+
+    def privacy_settings(self):
+        from .privacy_ui import settings
+        settings(self)
 
     def theme_switch_label(self):
         return "Switch to light mode" if self.theme == "dark" else "Switch to dark mode"
@@ -428,6 +415,9 @@ class Window(QMainWindow):
             self.drawer.fit()
 
     def start_refresh(self):
+        if network.offline.is_set():
+            self.feed_status.setText("Offline mode · cached records")
+            return
         if self.quitting or self.worker:
             return
         self.worker = RefreshThread(self.store)
@@ -538,7 +528,12 @@ class Window(QMainWindow):
 
     def finish_quit(self):
         self.tray.hide()
-        QApplication.instance().quit()
+        if self.retired:
+            if self in self.privacy.retired:
+                self.privacy.retired.remove(self)
+            self.deleteLater()
+        else:
+            QApplication.instance().quit()
 
     def replace_page(self, page, breadcrumb):
         previous = self.deck.currentWidget()
@@ -1050,7 +1045,7 @@ class Window(QMainWindow):
         content.addWidget(save_button, alignment=Qt.AlignmentFlag.AlignRight)
         dialog.exec()
 
-    def edit_profile(self):
+    def edit_profile(self, *, draft_only=False):
         profile = self.profile or {}
         if self.mobile:
             dialog, content = phone_dialog(self, "My profile")
@@ -1060,7 +1055,7 @@ class Window(QMainWindow):
             dialog.setMinimumWidth(525)
             content = box(dialog, (22, 19, 22, 19), 12)
         content.addWidget(label("My profile", "sectionTitle"))
-        content.addWidget(label("Your address is saved on this device. You can use it in a letter or send it to the Census Bureau from Home to find your districts.", "muted", True))
+        content.addWidget(label("These details are used for this draft only." if draft_only else "State and ZIP are enough to look up possible House districts on this device. Add a mailing address only if you want to save it for letters or a precise lookup.", "muted", True))
         form = QFormLayout()
         if self.mobile:
             form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
@@ -1074,43 +1069,60 @@ class Window(QMainWindow):
         state.addItem("Select your state or territory", "")
         for short in sorted(STATES):
             state.addItem(short, short)
+        zipcode = QLineEdit(profile.get("zip", ""))
+        zipcode.setMaxLength(5)
+        hint = label("", "muted", True)
         district = QComboBox()
         def districts():
+            candidates = home.district_candidates(state.currentData() or "", zipcode.text())
+            if len(zipcode.text()) == 5:
+                hint.setText("This ZIP overlaps multiple House districts. Choose yours or leave it unset." if len(candidates)>1
+                             else "Matched a district in the bundled 119th Congress map." if candidates
+                             else "No local match for this state and ZIP. You can choose a district manually.")
+            else:
+                hint.clear()
             district.clear()
             district.addItem("Select a congressional district", "")
             for member in self.store.members(state.currentData()) if state.currentData() else []:
                 if member["chamber"] == "House":
                     number = member["district"]
+                    if candidates and number not in candidates:
+                        continue
                     title = "At large" if number == "00" else f"District {int(number)}"
                     district.addItem(f"{title} · {member['name']}", number)
-            if district.count() == 2 and district.itemData(1) == "00":
+            if district.count() == 2 and (len(candidates) == 1 or district.itemData(1) == "00"):
                 district.setCurrentIndex(1)
+        zipcode.textChanged.connect(lambda _: districts())
         state.currentIndexChanged.connect(lambda _: districts())
         state.setCurrentIndex(max(0, state.findData(profile.get("state"))))
         districts()
         if profile.get("district"):
             district.setCurrentIndex(max(0, district.findData(profile["district"])))
-        form.addRow("Name", name)
-        form.addRow("Mailing address", address)
         form.addRow("State", state)
+        form.addRow("ZIP code", zipcode)
+        form.addRow(hint)
+        form.addRow("Name (optional)", name)
+        form.addRow("Address (optional)", address)
         form.addRow("House district", district)
         content.addLayout(form)
         content.addWidget(button("Find your district on House.gov ↗", lambda: safe_open(HOUSE_LOOKUP), "link"))
         error = label("", "muted", True)
         content.addWidget(error)
 
+        selected = {}
         def save():
-            if not (name.text().strip() and address.toPlainText().strip() and state.currentData()):
-                error.setText("Enter your name, mailing address, and state.")
+            if not state.currentData() or (zipcode.text() and not (len(zipcode.text()) == 5 and zipcode.text().isascii() and zipcode.text().isdigit())):
+                error.setText("Choose a state and enter a five-digit ZIP, or leave ZIP blank.")
                 return
-            if district.count() > 1 and not district.currentData():
-                error.setText("Choose the House district for your address.")
-                return
-            self.profile = {"name": name.text().strip(), "address": address.toPlainText().strip(),
-                            "state": state.currentData(), "district": district.currentData()}
-            self.store.set_setting("profile", self.profile)
+            selected.update(name=name.text().strip(), address=address.toPlainText().strip(),
+                            state=state.currentData(), zip=zipcode.text(), district=district.currentData())
+            if not draft_only:
+                self.profile = selected
+                self.home_result = None
+                self.store.set_setting("profile", self.profile)
+                self.store.set_setting("home_offices", {})
             dialog.accept()
-        save_button = button("Save profile", save, "primary")
+        save_button = button("Use for this draft" if draft_only else "Save profile", save, "primary")
         save_button.setDefault(True)
         content.addWidget(save_button, alignment=Qt.AlignmentFlag.AlignRight)
         accepted = dialog.exec() == QDialog.DialogCode.Accepted
@@ -1120,12 +1132,13 @@ class Window(QMainWindow):
                 self.open_home()
             elif self.view == "directory":
                 self.fill_directory()
-        return accepted
+        return selected if accepted else None
 
     def advocate(self, bill, stance):
-        if not self.profile and not self.edit_profile():
+        profile = self.profile or self.edit_profile(draft_only=True)
+        if not profile:
             return
-        offices = self.store.representatives(self.profile)
+        offices = self.store.representatives(profile)
         stage = bill_stage(bill["actions"], bill["kind"], bill["status"] == "Enacted")
         offices.sort(key=lambda office: (
             office["chamber"] != stage.chamber, not bool(office.get("form") or office.get("email"))
@@ -1167,7 +1180,7 @@ class Window(QMainWindow):
         footer.addWidget(action)
         copy = button("Copy letter", lambda: handoff(copy_only=True))
         footer.addWidget(copy)
-        copy_subject = button("Copy subject", lambda: QApplication.clipboard().setText(subject_label.text()))
+        copy_subject = button("Copy subject", lambda: self.copy_private(subject_label.text()))
         footer.addWidget(copy_subject)
         footer.addStretch()
         office_picker.currentIndexChanged.connect(lambda _: show_letter())
@@ -1175,8 +1188,9 @@ class Window(QMainWindow):
         def update_office():
             office = office_picker.currentData()
             form = contacts.get(office["id"]) or office["form"]
+            target = network.https_host(form or office["site"])
             action.setText("Open email draft" if office["email"] else
-                           "Copy & open contact page" if form else "Copy & open office site")
+                           f"Copy & open {target}" if target else "Copy letter")
             votes_area.clear()
             for official, vote, day, kind, url in roll_calls:
                 if official == office["id"]:
@@ -1187,7 +1201,7 @@ class Window(QMainWindow):
         def show_letter():
             office = office_picker.currentData()
             try:
-                subject, body = letter(self.templates, bill, office, self.profile, stance)
+                subject, body = letter(self.templates, bill, office, profile, stance)
             except (ValueError, OSError, UnicodeError) as error:
                 subject_label.clear()
                 preview.clear()
@@ -1202,7 +1216,7 @@ class Window(QMainWindow):
             copy_subject.setEnabled(True)
             action.setEnabled(bool(office["email"] or office["form"] or office["site"]))
             update_office()
-            note.setText("Your diary records the handoff. You can mark the letter sent after submitting it.")
+            note.setText("Edit the letter here, including any name or address for this draft.")
 
         def handoff(copy_only=False):
             office = office_picker.currentData()
@@ -1211,7 +1225,7 @@ class Window(QMainWindow):
                 note.setText("Enter a message before preparing the letter.")
                 return
             if copy_only or not office["email"]:
-                QApplication.clipboard().setText(body)
+                self.copy_private(body)
                 if copy_only:
                     outcome = "Copied"
                 elif safe_open(contacts.get(office["id"]) or office["form"] or office["site"]):
@@ -1219,15 +1233,15 @@ class Window(QMainWindow):
                 else:
                     outcome = "Copied"
                     note.setText("Copied the letter. The default browser could not open the office page.")
-                    self.store.log(bill["bill_id"], office["name"], stance, outcome)
+                    self.record_handoff(bill, office, stance, outcome)
                     return
             else:
                 if not QDesktopServices.openUrl(QUrl(mailto(office["email"], subject, body))):
                     note.setText("Could not open a mail client. Copy the letter to continue.")
                     return
                 outcome = "Draft opened"
-            self.store.log(bill["bill_id"], office["name"], stance, outcome)
-            note.setText(f"{outcome} for {office['name']}. Recorded in your civic diary.")
+            self.record_handoff(bill, office, stance, outcome)
+            note.setText(f"{outcome} for {office['name']}. " + ("Recorded in your civic diary." if self.store.get_setting("record_diary", False) else "Diary recording is off."))
         def display_contacts(forms):
             contacts.update(forms)
             update_office()
@@ -1236,28 +1250,37 @@ class Window(QMainWindow):
             roll_calls.extend(votes)
             update_office()
 
-        def release_lookup():
-            self.office_workers.remove(worker)
-            worker.deleteLater()
-            if self.quitting and not (self.worker or self.office_workers):
-                self.finish_quit()
+        def lookup_selected(kind, control):
+            office = office_picker.currentData()
+            if network.offline.is_set():
+                return
+            control.setEnabled(False)
+            task = Task(self, lambda _: (bill_votes(self.store, bill, [office]) if kind == "votes"
+                                        else {office["id"]: official_contact(self.store, office)}))
+            def done(value):
+                if dialog.isVisible():
+                    (display_votes if kind == "votes" else display_contacts)(value)
+                    note.setText("Lookup complete." if value else "No matching record found.")
+                    control.setEnabled(True)
+            task.result.connect(done, Qt.ConnectionType.QueuedConnection)
+            task.error.connect(lambda _: done([] if kind == "votes" else {}), Qt.ConnectionType.QueuedConnection)
+            self.start_task(task)
 
+        for title, kind in (("Find selected office contact online", "office"), ("Look up this bill’s roll calls online", "votes")):
+            control = QPushButton(title)
+            control.clicked.connect(lambda _, k=kind, c=control: lookup_selected(k, c))
+            control.setEnabled(not network.offline.is_set())
+            content.addWidget(control)
         show_letter()
-        worker = OfficeLookup(self, bill, offices)
-        self.office_workers.add(worker)
-        worker.contacts_ready.connect(display_contacts, Qt.ConnectionType.QueuedConnection)
-        worker.votes_ready.connect(display_votes, Qt.ConnectionType.QueuedConnection)
-        worker.finished.connect(release_lookup, Qt.ConnectionType.QueuedConnection)
-        worker.start()
-        try:
-            dialog.exec()
-        finally:
-            if worker in self.office_workers:
-                worker.contacts_ready.disconnect(display_contacts)
-                worker.votes_ready.disconnect(display_votes)
-                worker.finished.connect(dialog.deleteLater)
-            else:
-                dialog.deleteLater()
+        dialog.exec()
+
+    def record_handoff(self, bill, office, stance, outcome):
+        if self.store.get_setting("record_diary", False):
+            self.store.log(bill["bill_id"], office["name"], stance, outcome)
+
+    def copy_private(self, text):
+        from .clipboard import copy
+        copy(text)
 
     def start_task(self, task):
         self.office_workers.add(task)
@@ -1278,13 +1301,18 @@ class Window(QMainWindow):
         self.page_header(layout, "Home", "Offices serving your address")
         area, rows = plain_scroll((8, 6, 8, 6), 9)
         layout.addWidget(area)
-        rows.addWidget(label(self.profile["address"], "strong", True))
-        rows.addWidget(label("Look up this address with the U.S. Census Bureau to find state and local districts. Office directories receive only the state abbreviation.", "muted", True))
-        lookup = button("Look up my address" if not self.home_pending else "Looking up offices…", self.lookup_home)
-        lookup.setEnabled(not self.home_pending)
+        rows.addWidget(label(self.profile["address"] or " ".join((self.profile["state"], self.profile.get("zip", ""))), "strong", True))
+        zipcode = self.profile.get("zip", "")
+        if zipcode:
+            rows.addWidget(label("Possible offices for this ZIP", "sectionTitle"))
+            rows.addWidget(label("A ZIP can cross boundaries. Select a jurisdiction to see its published contacts. Local boundaries use the 2020 Census and state districts use the 2022 maps.", "muted", True))
+            for name, url, people in home.nearby_offices(self.profile["state"], zipcode):
+                rows.addWidget(button(name, lambda _, n=name, u=url, p=people: self.zip_area(n,u,p)))
+        lookup = button("Choose address for Census lookup" if not self.home_pending else "Looking up offices…", self.lookup_home)
+        lookup.setEnabled(not self.home_pending and not network.offline.is_set())
         rows.addWidget(lookup)
-        result = self.store.get_setting("home_offices", {})
-        if result.get("address") == [self.profile["address"], self.profile["state"]]:
+        result = self.home_result or self.store.get_setting("home_offices", {})
+        if result.get("data") and result.get("address", [None,None])[1] == self.profile["state"]:
             data = result["data"]
             rows.addWidget(label(f"Matched {data['matched']} · Checked {data['date']}", "smallMuted", True))
             if data["warning"]:
@@ -1324,15 +1352,45 @@ class Window(QMainWindow):
         rows.addStretch()
         self.replace_page(page, "Civic tools  /  Home")
 
+    def zip_area(self, name, url, people):
+        from .privacy_ui import privacy_form
+        dialog, rows = privacy_form(self, name, self.mobile)
+        rows.addWidget(label(name, "sectionTitle", True))
+        office_link("Public directory", url, rows)
+        if not people:
+            rows.addWidget(label("No named office in the bundled roster. Check the public directory.", "muted", True))
+        for person in people:
+            rows.addWidget(label(f"{person['name']} · {person['role']}", "strong", True))
+            rows.addWidget(label("\n".join(person["contact"]), "", True))
+            office_link("Office website", person["url"], rows)
+        rows.addWidget(button("Close", dialog.accept))
+        dialog.exec()
+        dialog.deleteLater()
+
     def home_member(self, member):
         item = QListWidgetItem()
         item.setData(Qt.ItemDataRole.UserRole, member)
         self.member_detail(item)
 
     def lookup_home(self):
-        if self.home_pending:
+        if self.home_pending or not self.profile or network.offline.is_set():
             return
-        profile = dict(self.profile)
+        saved = self.profile
+        profile = dict(saved)
+        from .privacy_ui import privacy_form
+        dialog, content = privacy_form(self, "Precise address lookup", self.mobile)
+        content.addWidget(label("Send this address to geocoding.geo.census.gov to match your districts. Your ZIP lookup works offline.", "muted", True))
+        address = QLineEdit(profile["address"].replace("\n", ", "))
+        address.setPlaceholderText("Street, city, state and ZIP")
+        content.addWidget(address)
+        keep = QCheckBox("Save this address and the result on this device")
+        content.addWidget(keep)
+        content.addWidget(button("Send to Census", dialog.accept))
+        if not dialog.exec() or not address.text().strip():
+            return
+        profile["address"] = address.text().strip()
+        persist = keep.isChecked()
+        dialog.deleteLater()
         self.home_pending = True
         self.open_home()
         task = Task(self, lambda _: home.lookup(profile))
@@ -1341,9 +1399,13 @@ class Window(QMainWindow):
             if self.quitting:
                 return
             identity = [profile["address"], profile["state"]]
-            if identity == [self.profile["address"], self.profile["state"]]:
+            if self.profile is saved:
                 if data:
-                    self.store.set_setting("home_offices", {"address": identity, "data": data})
+                    self.home_result = {"address":identity, "data":data}
+                    if persist:
+                        self.profile = profile
+                        self.store.set_setting("profile", profile)
+                        self.store.set_setting("home_offices", self.home_result)
                 if self.view == "home":
                     self.open_home()
                     if error:
@@ -1428,8 +1490,7 @@ class Window(QMainWindow):
                 records.addWidget(line)
         if member["form"] or member["site"]:
             target = member["form"] or member["site"]
-            records.addWidget(button("Official contact ↗", lambda: safe_open(target), "link"),
-                              alignment=Qt.AlignmentFlag.AlignLeft)
+            office_link("Official contact ↗", target, records)
         if member["committees"]:
             records.addWidget(label("Committees", "strong"))
             records.addWidget(label("\n".join(member["committees"]), "", True))
@@ -1450,6 +1511,10 @@ class Window(QMainWindow):
         page = QWidget()
         content = box(page, (21, 17, 21, 19), 14)
         self.page_header(content, "Civic diary", "Your advocacy activity, stored locally")
+        recording = QCheckBox("Record future letter handoffs on this device")
+        recording.setChecked(self.store.get_setting("record_diary", False))
+        recording.toggled.connect(lambda on: self.store.set_setting("record_diary", on))
+        content.addWidget(recording)
         content.addWidget(button("Sync over Wi-Fi", lambda: sync_dialog(self)))
         panel, panel_layout = frame("panel", (16, 12, 16, 12))
         area, rows = plain_scroll(gap=9)
@@ -1466,6 +1531,7 @@ class Window(QMainWindow):
             row.addLayout(details, 1)
             if entry["status"] != "Marked sent":
                 row.addWidget(button("Mark sent", lambda _, key=entry["id"]: self.mark_sent(key)))
+            row.addWidget(button("Delete", lambda _, key=entry["id"]: self.remove_diary_entry(key)))
             rows.addLayout(row)
             rows.addWidget(rule())
         rows.addStretch()
@@ -1475,3 +1541,8 @@ class Window(QMainWindow):
     def mark_sent(self, key):
         self.store.mark_sent(key)
         self.open_diary()
+
+    def remove_diary_entry(self, entry):
+        if QMessageBox.question(self, "Delete entry", "Delete this entry here and on the next manual diary sync?") == QMessageBox.StandardButton.Yes:
+            self.store.delete_entry(entry)
+            self.open_diary()

@@ -5,3 +5,5 @@ build/
 dist/
 .venv/
 *.sqlite*
+_security.abi3.so
+_sqlite3.*.so

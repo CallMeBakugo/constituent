@@ -123,6 +123,7 @@ class NavigationDrawer(QWidget):
         entry("What changed", owner.open_activity, owner.view.startswith("activity"))
         entry("Civic diary", owner.open_diary, owner.view == "diary")
         entry("My profile", owner.edit_profile)
+        entry("Privacy", owner.privacy_settings)
         entry(owner.theme_switch_label(), owner.toggle_theme)
         items.addStretch()
         self.area.setWidget(page)

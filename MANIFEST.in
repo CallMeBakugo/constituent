@@ -1,8 +1,8 @@
-include LICENSE README.md
+include LICENSE README.md SECURITY.md
 recursive-include packaging *
 recursive-include tools *.py
 recursive-include tests *.py
 
-include docs/constituent-dark.png
+include docs/constituent-dark.png docs/offline-lookup.md docs/launcher.png docs/constituent-android.png
 
 global-exclude *.py[cod]

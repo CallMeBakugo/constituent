@@ -7,7 +7,9 @@ from html.parser import HTMLParser
 from collections import defaultdict
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import Request
+
+from .network import check_request, opener
 from xml.etree import ElementTree as ET
 
 from .legislation import bill_stage
@@ -21,13 +23,20 @@ FISC_OPINIONS = "https://www.fisc.uscourts.gov/public-filings"
 
 
 def fetch(url, validators=None, *, timeout=45):
+    check_request(url)
     headers = {"User-Agent": "Constituent/0.2 (public congressional records)"}
     headers.update(validators or {})
     try:
-        with urlopen(Request(url, headers=headers), timeout=timeout) as response:
-            data = response.read(100 * 1024 * 1024 + 1)
-            if len(data) > 100 * 1024 * 1024:
-                raise ValueError("Official download exceeded the supported size.")
+        with opener.open(Request(url, headers=headers), timeout=timeout) as response:
+            data = bytearray()
+            while True:
+                check_request(url)
+                block = response.read1(64 * 1024)
+                if not block:
+                    break
+                data.extend(block)
+                if len(data) > 100 * 1024 * 1024:
+                    raise ValueError("Official download exceeded the supported size.")
             validators = {
                 request: response.headers[header]
                 for header, request in (
@@ -36,7 +45,7 @@ def fetch(url, validators=None, *, timeout=45):
                 )
                 if response.headers.get(header)
             }
-            return data, validators
+            return bytes(data), validators
     except HTTPError as error:
         if error.code == 304:
             return None, validators

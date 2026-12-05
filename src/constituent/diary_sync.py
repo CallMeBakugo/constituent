@@ -1,18 +1,15 @@
-"""User-initiated two-way diary exchange over a temporary paired TLS connection."""
+"""User-initiated two-way diary exchange over a temporary SPAKE2-authenticated connection."""
 
-import base64
-import hashlib
 import hmac
 import ipaddress
 import json
-from pathlib import Path
 import re
 import secrets
 import socket
-import ssl
 import struct
-import subprocess
-import tempfile
+from contextlib import contextmanager
+from threading import Event, Thread
+from .crypto import pairing, record
 import time
 
 FIELDS = ("sync_id", "created", "bill", "official", "stance", "status")
@@ -46,112 +43,140 @@ def entries(store):
     return [{field: row[field] for field in FIELDS} for row in store.diary()]
 
 
-def merge(store, rows):
+def merge(store, rows, deleted=()):
     if not isinstance(rows, list):
         raise ValueError("Invalid diary data.")
     with store.connect() as db:
+        if not isinstance(deleted, (list, tuple)) or not all(isinstance(v,str) and re.fullmatch("[0-9a-f]{32}", v) for v in deleted):
+            raise ValueError("Invalid diary deletion.")
+        db.executemany("INSERT OR IGNORE INTO diary_deleted VALUES (?)", ((v,) for v in deleted))
+        db.execute("DELETE FROM diary WHERE sync_id IN (SELECT sync_id FROM diary_deleted)")
         for row in rows:
             if (not isinstance(row, dict) or set(row) != set(FIELDS)
                 or not all(isinstance(v, str) and 0 < len(v) <= 2048 for v in row.values())
                 or not re.fullmatch("[0-9a-f]{32}", row["sync_id"])):
                 raise ValueError("Invalid diary entry.")
+            if db.execute("SELECT 1 FROM diary_deleted WHERE sync_id=?", (row["sync_id"],)).fetchone():
+                continue
             db.execute("""INSERT INTO diary(sync_id,created,bill,official,stance,status) VALUES (?,?,?,?,?,?)
                           ON CONFLICT(sync_id) DO UPDATE SET status='Marked sent'
                           WHERE excluded.status='Marked sent' AND diary.status!='Marked sent'""",
                        tuple(row[k] for k in FIELDS))
 
 
-def send(sock, obj):
-    data = json.dumps(obj, separators=(",", ":")).encode()
-    if len(data) > LIMIT:
-        raise ValueError("Diary exceeds the transfer limit.")
-    sock.sendall(struct.pack("!I", len(data)) + data)
+def snapshot(store):
+    with store.connect() as db:
+        db.execute("BEGIN")
+        rows = [{field: row[field] for field in FIELDS} for row in db.execute("SELECT * FROM diary")]
+        return {"entries": rows, "deleted": [r[0] for r in db.execute("SELECT sync_id FROM diary_deleted")]}
 
 
-def receive(sock):
-    def read(count):
-        data = bytearray()
-        while len(data) < count:
-            part = sock.recv(min(count - len(data), 65536))
-            if not part:
-                raise ConnectionError("Device disconnected. You can safely retry.")
-            data.extend(part)
-        return data
-    size, = struct.unpack("!I", read(4))
-    if size > LIMIT:
-        raise ValueError("Transfer exceeds the size limit.")
-    return json.loads(read(size))
+def read(sock, size):
+    result = bytearray()
+    while len(result) < size:
+        part = sock.recv(min(65536, size - len(result)))
+        if not part:
+            raise ConnectionError("Pairing interrupted. Start a new session.")
+        result.extend(part)
+    return bytes(result)
+
+
+@contextmanager
+def guarded(sock, deadline, stopped):
+    done = Event()
+    def expire():
+        while not done.wait(0.1):
+            if time.monotonic() >= deadline or stopped.is_set():
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                break
+    timer = Thread(target=expire, daemon=True)
+    timer.start()
+    try:
+        sock.settimeout(max(0.1, min(12, deadline - time.monotonic())))
+        yield
+    finally:
+        done.set()
+        timer.join()
+
+
+def exchange(store, sock, code, host_side, stopped):
+    # Explicit key confirmation binds side, protocol version and both fresh messages.
+    with pairing(host_side, code) as (mine, finish):
+        sock.sendall(mine)
+        peer = read(sock, 32)
+        shared = finish(peer)
+    transcript = b"Constituent/diary/3" + (mine + peer if host_side else peer + mine)
+    def derive(label):
+        return hmac.digest(shared, transcript + label, "sha256")
+    me, other = (b"desktop", b"phone") if host_side else (b"phone", b"desktop")
+    sock.sendall(derive(b"confirm/" + me))
+    if not hmac.compare_digest(read(sock, 32), derive(b"confirm/" + other)):
+        raise ValueError("Pairing code did not match.")
+
+    def transmit(obj, number):
+        plain = json.dumps(obj, separators=(",", ":")).encode()
+        if len(plain) + 16 > LIMIT:
+            raise ValueError("Diary exceeds the transfer limit.")
+        cipher = record(derive(b"data/" + me), number.to_bytes(12), transcript, plain, seal=True)
+        sock.sendall(struct.pack("!I", len(cipher)) + cipher)
+
+    def receive(number):
+        size, = struct.unpack("!I", read(sock, 4))
+        if not 16 <= size <= LIMIT:
+            raise ValueError("Invalid transfer size.")
+        return json.loads(record(derive(b"data/" + other), number.to_bytes(12), transcript, read(sock, size), seal=False))
+
+    def save(obj):
+        if stopped.is_set() or not isinstance(obj, dict) or set(obj) != {"entries", "deleted"}:
+            raise ValueError("Transfer cancelled or invalid.")
+        merge(store, obj["entries"], obj["deleted"])
+
+    if host_side:
+        save(receive(0))
+        transmit(snapshot(store), 0)
+        if receive(1) != "saved":
+            raise ConnectionError("The phone did not confirm saving its diary.")
+    else:
+        transmit(snapshot(store), 0)
+        save(receive(0))
+        transmit("saved", 1)
 
 
 def host(store, address, ready, stopped):
-    with tempfile.TemporaryDirectory() as tmp, socket.socket() as listener:
-        cert, key = [str(Path(tmp) / name) for name in ("cert.pem", "key.pem")]
-        subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
-                        "-nodes", "-days", "1", "-subj", "/CN=Constituent", "-keyout", key, "-out", cert],
-                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        ctx.load_cert_chain(cert, key)
-        der = ssl.PEM_cert_to_DER_cert(Path(cert).read_text())
-        # The two halves authenticate the server certificate and the client respectively.
-        pin = base64.b32encode(hashlib.sha256(der).digest()).decode()[:12]
-        secret = base64.b32encode(secrets.token_bytes(8)).decode()[:12]
+    with socket.socket() as listener:
         listener.bind((local_ip(address), 0))
         listener.listen(1)
-        listener.settimeout(0.3)
-        code = pin + secret
-        ready(f"{address}:{listener.getsockname()[1]}", "-".join(code[i:i+4] for i in range(0,len(code),4)))
+        listener.settimeout(0.25)
+        code = f"{secrets.randbelow(1000000):06d}"
         deadline = time.monotonic() + 180
-        while time.monotonic() < deadline and not stopped.is_set():
+        ready(f"{address}:{listener.getsockname()[1]}", code)
+        attempts = 0
+        while not stopped.is_set() and time.monotonic() < deadline:
             try:
-                peer, _ = listener.accept()
+                sock, _ = listener.accept()
             except TimeoutError:
                 continue
-            with peer:
-                peer.settimeout(10)
+            with sock, guarded(sock, deadline, stopped):
                 try:
-                    with ctx.wrap_socket(peer, server_side=True) as tls:
-                        # No diary data is sent or accepted before authorization.
-                        if not hmac.compare_digest(read_code(tls), secret.encode()):
-                            continue
-                        rows = receive(tls)
-                        if stopped.is_set():
-                            return False
-                        merge(store, rows)
-                        send(tls, entries(store))
-                        if receive(tls) != "saved":
-                            raise ConnectionError("Peer did not confirm saving the diary.")
-                        return True
-                except (ssl.SSLError, ConnectionError, TimeoutError, ValueError):
-                    continue
-        if not stopped.is_set():
-            raise TimeoutError("Pairing expired. Start a new session.")
-        return False
+                    exchange(store, sock, code, True, stopped)
+                    return True
+                except (ValueError, OSError):
+                    attempts += 1
+                    if attempts >= 3:
+                        raise ValueError("Pairing closed after three failed connections. Start again.") from None
+        if stopped.is_set():
+            return False
+        raise TimeoutError("Pairing expired. Start a new session.")
 
 
-def read_code(sock):
-    data = bytearray()
-    while len(data) < 12:
-        part = sock.recv(12 - len(data))
-        if not part:
-            raise ConnectionError("Pairing was interrupted.")
-        data.extend(part)
-    return bytes(data)
-
-
-def join(store, endpoint, code):
+def join(store, endpoint, code, stopped=None):
     address, _, port = endpoint.strip().rpartition(":")
     address = local_ip(address)
-    code = re.sub(r"[-\s]", "", code.upper())
-    if not re.fullmatch(r"[A-Z2-7]{24}", code) or not port.isdigit() or not 0 < int(port) <= 65535:
-        raise ValueError("Enter the address, port and pairing code shown on your desktop.")
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE  # The pairing code pins the peer's ephemeral certificate.
-    with socket.create_connection((address, int(port)), timeout=12) as peer, ctx.wrap_socket(peer) as tls:
-        pin = base64.b32encode(hashlib.sha256(tls.getpeercert(True)).digest()).decode()[:12]
-        if not hmac.compare_digest(pin, code[:12]):
-            raise ValueError("This device does not match the pairing code.")
-        tls.sendall(code[12:].encode())
-        send(tls, entries(store))
-        merge(store, receive(tls))
-        send(tls, "saved")
+    if not re.fullmatch(r"[0-9]{6}", code) or not re.fullmatch(r"[0-9]{1,5}", port) or not 0 < int(port) <= 65535:
+        raise ValueError("Enter the computer address, port and six-digit code.")
+    stopped = stopped or Event()
+    with socket.create_connection((address, int(port)), timeout=8) as sock, guarded(sock, time.monotonic()+45, stopped):
+        exchange(store, sock, code, False, stopped)

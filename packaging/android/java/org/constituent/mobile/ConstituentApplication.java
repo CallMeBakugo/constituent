@@ -20,6 +20,7 @@ public class ConstituentApplication extends QtApplication {
     @Override
     public void onCreate() {
         super.onCreate();
+        Privacy.install(this);
         // Android and the bundled OpenSSL use different certificate-directory hashes.
         // Ask Android which issuers this app trusts each time the process starts.
         File anchors = new File(getFilesDir(), "android-trust.pem");

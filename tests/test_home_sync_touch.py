@@ -37,7 +37,7 @@ class HomeAndDiaryTest(unittest.TestCase):
                         addr, code = ready.get(timeout=10)
                         if bad_first:
                             with self.assertRaises(ValueError):
-                                diary_sync.join(phone, addr, ("A" if code[0] != "A" else "B") + code[1:])
+                                diary_sync.join(phone, addr, ("0" if code[0] != "0" else "1") + code[1:])
                             self.assertEqual(len(desktop.diary()), 1)
                         diary_sync.join(phone, addr, code)
                         self.assertTrue(server.result(timeout=10))
