@@ -6,7 +6,7 @@ import sqlite3
 from datetime import date
 
 from PySide6.QtCore import QEvent, QSize, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton,
@@ -26,6 +26,43 @@ from .store import STATUSES, STATES, now
 from .sync import current_congress, refresh
 from .theme import DEFAULT_THEME, apply_theme
 
+
+
+class DraftEdit(QTextEdit):
+    """Use the same private clipboard as Copy letter for selected text."""
+
+    def __init__(self, copy_private):
+        super().__init__()
+        self.copy_private = copy_private
+        self.setAcceptRichText(False)
+
+    def copy(self):
+        cursor = self.textCursor()
+        if cursor.hasSelection():
+            self.copy_private(cursor.selection().toPlainText())
+
+    def cut(self):
+        if not self.isReadOnly():
+            self.copy()
+            self.textCursor().removeSelectedText()
+
+    def keyPressEvent(self, event):
+        if event.matches(QKeySequence.StandardKey.Copy):
+            self.copy()
+        elif event.matches(QKeySequence.StandardKey.Cut):
+            self.cut()
+        else:
+            super().keyPressEvent(event)
+
+    def contextMenuEvent(self, event):
+        menu = self.createStandardContextMenu(event.pos())
+        # Qt wires these actions directly to its internal text control.
+        for action in menu.actions():
+            if action.objectName() in ("edit-copy", "edit-cut"):
+                action.triggered.disconnect()
+                action.triggered.connect(self.copy if action.objectName() == "edit-copy" else self.cut)
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        menu.popup(event.globalPos())
 
 
 def label(text="", name="", wrap=False):
@@ -1130,7 +1167,15 @@ class Window(QMainWindow):
         save_button = button("Use for this draft" if draft_only else "Save profile", save, "primary")
         save_button.setDefault(True)
         content.addWidget(save_button, alignment=Qt.AlignmentFlag.AlignRight)
-        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        try:
+            accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        finally:
+            name.setText("")
+            address.clear()
+            state.setCurrentIndex(0)
+            zipcode.setText("")
+            district.clear()
+            dialog.deleteLater()
         if accepted:
             self.nav()
             if self.view == "home":
@@ -1173,8 +1218,7 @@ class Window(QMainWindow):
         contacts, roll_calls = {}, []
         subject_label = label("", "strong", True)
         content.addWidget(subject_label)
-        preview = QTextEdit()
-        preview.setAcceptRichText(False)
+        preview = DraftEdit(self.copy_private)
         preview.setMinimumHeight(145 if self.mobile else 240)
         content.addWidget(preview)
         footer = QVBoxLayout() if self.mobile else QHBoxLayout()
@@ -1263,7 +1307,7 @@ class Window(QMainWindow):
             task = Task(self, lambda _: (bill_votes(self.store, bill, [office]) if kind == "votes"
                                         else {office["id"]: official_contact(self.store, office)}))
             def done(value):
-                if dialog.isVisible():
+                if dialog is not None and dialog.isVisible():
                     (display_votes if kind == "votes" else display_contacts)(value)
                     note.setText("Lookup complete." if value else "No matching record found.")
                     control.setEnabled(True)
@@ -1276,8 +1320,14 @@ class Window(QMainWindow):
             control.clicked.connect(lambda _, k=kind, c=control: lookup_selected(k, c))
             control.setEnabled(not network.offline.is_set())
             content.addWidget(control)
-        show_letter()
-        dialog.exec()
+        try:
+            show_letter()
+            dialog.exec()
+        finally:
+            preview.clear()
+            dialog.deleteLater()
+            # A pending lookup can outlive both the dialog and its draft.
+            dialog = profile = None
 
     def record_handoff(self, bill, office, stance, outcome):
         if self.store.get_setting("record_diary", False):

@@ -41,9 +41,9 @@ def check_request(url):
 class SecureRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         check_request(newurl)
-        # An address lookup must never forward personal data to another host.
-        if https_host(req.full_url) == "geocoding.geo.census.gov" and https_host(newurl) != https_host(req.full_url):
-            raise ValueError("Census redirected to a different host.")
+        # Keep lookup data and cache validators on the original host.
+        if https_host(newurl) != https_host(req.full_url):
+            raise ValueError("Redirect to a different host blocked.")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 

@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from urllib.request import HTTPRedirectHandler, Request
 
 from constituent import diary_sync, home, network, sources
 from constituent.advocacy import ensure_templates
@@ -82,6 +83,16 @@ class PrivacyTest(unittest.TestCase):
             self.assertFalse(home.district_candidates("AK","10003"))
             self.assertTrue(list(home.nearby_offices("NY","10003")))
             self.assertFalse(list(home.nearby_offices("AK","10003")))
+
+    def test_redirect_keeps_validators_on_original_host(self):
+        handler = network.SecureRedirect()
+        request = Request("https://www.house.gov/old", headers={"If-None-Match": "private-tag"})
+        with patch.object(HTTPRedirectHandler, "redirect_request") as forward:
+            with self.assertRaises(ValueError):
+                handler.redirect_request(request, None, 302, "", {}, "https://other.example/new")
+            forward.assert_not_called()
+        redirected = handler.redirect_request(request, None, 302, "", {}, "https://WWW.house.gov/new")
+        self.assertEqual(redirected.get_header("If-none-match"), "private-tag")
 
     def test_offline_and_https(self):
         for url in ("http://house.gov", "file:///local", "https://a@house.gov", "https://example.org:1234"):

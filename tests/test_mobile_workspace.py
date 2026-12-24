@@ -4,13 +4,17 @@ import ssl
 from tempfile import TemporaryDirectory
 from threading import Event
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from urllib.request import HTTPSHandler
 
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QEvent, QPoint, Qt
+from PySide6.QtGui import QContextMenuEvent, QTextCursor
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QPushButton
+from PySide6.QtWidgets import (
+    QApplication, QComboBox, QDialog, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QTextEdit,
+)
 
 from constituent import home, network
 from constituent.privacy_ui import SessionCheckBox, Workspace
@@ -40,6 +44,85 @@ class MobileWorkspaceTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
+
+    def letter_window(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        store = Store(root / "civic.db")
+        store.set_setting("profile", {"state": "WA", "district": "07", "zip": "98101",
+                                      "address": "123 Synthetic Lane\nUnit 4", "name": "Example"})
+        win = Window(store, root, automatic_refresh=False, mobile=True)
+        self.addCleanup(win.deleteLater)
+        win.privacy = SimpleNamespace(vault=Vault(store.path))
+        return win
+
+    def test_draft_selection_uses_private_clipboard(self):
+        win = self.letter_window()
+        address = win.profile["address"]
+
+        def interact(dialog):
+            editor = dialog.findChild(QTextEdit)
+            body = editor.toPlainText()
+            self.assertTrue(body.endswith(address))
+            next(b for b in dialog.findChildren(QPushButton) if b.text() == "Copy letter").click()
+            bridge.assert_called_once_with("copy", body.encode())
+            for action, key in (("edit-copy", Qt.Key.Key_C), ("edit-cut", Qt.Key.Key_X)):
+                for shortcut in (True, False):
+                    bridge.reset_mock()
+                    editor.setPlainText(body)
+                    cursor = editor.textCursor()
+                    cursor.movePosition(QTextCursor.MoveOperation.End)
+                    cursor.setPosition(cursor.position() - len(address), QTextCursor.MoveMode.KeepAnchor)
+                    editor.setTextCursor(cursor)
+                    if shortcut:
+                        QTest.keyClick(editor, key, Qt.KeyboardModifier.ControlModifier)
+                    else:
+                        menus = []
+                        with patch.object(QMenu, "popup", lambda menu, pos: menus.append(menu)):
+                            event = QContextMenuEvent(QContextMenuEvent.Reason.Keyboard, QPoint(), QPoint())
+                            editor.contextMenuEvent(event)
+                        next(a for a in menus[0].actions() if a.objectName() == action).trigger()
+                    bridge.assert_called_once_with("copy", address.encode())
+                    self.assertEqual(editor.toPlainText(), body if action == "edit-copy" else body[:-len(address)])
+            return QDialog.DialogCode.Rejected
+
+        with (patch("constituent.clipboard.ANDROID", True), patch("constituent.android.request") as bridge,
+              patch.object(QDialog, "exec", interact)):
+            win.advocate(win.visible_bills[0], "support")
+
+    def test_closed_editors_clear_before_erase_and_are_disposed(self):
+        win = self.letter_window()
+        dialogs = []
+
+        def interact(dialog):
+            dialogs.append(dialog)
+            self.assertIn(win.profile["address"], dialog.findChild(QTextEdit).toPlainText())
+            if len(dialogs) == 1:
+                next(b for b in dialog.findChildren(QPushButton) if b.text() == "Save profile").click()
+            else:
+                dialog.reject()
+            return dialog.result()
+
+        with patch.object(QDialog, "exec", interact):
+            self.assertTrue(win.edit_profile())
+            self.assertIsNone(win.edit_profile())
+            win.advocate(win.visible_bills[0], "support")
+        self.assertEqual(len(dialogs), 3)
+        for dialog in dialogs:
+            self.assertFalse(dialog.findChild(QTextEdit).toPlainText())
+            self.assertFalse(any(field.text() for field in dialog.findChildren(QLineEdit)))
+
+        def erase(dialog):
+            next(b for b in dialog.findChildren(QPushButton) if b.text() == "Erase personal records").click()
+            return dialog.result()
+
+        with (patch.object(QDialog, "exec", erase),
+              patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes)):
+            win.privacy_settings()
+        self.assertFalse(win.store.get_setting("profile"))
+        self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.assertFalse(win.findChildren(QDialog))
 
     def test_home_contact_actions_and_ambiguous_zip(self):
         with TemporaryDirectory() as tmp:
