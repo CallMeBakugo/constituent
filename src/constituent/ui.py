@@ -24,7 +24,7 @@ from .office_data import bill_votes, official_contact
 from .sources import FISC_OPINIONS, GPO, HOUSE_LOOKUP
 from .store import STATUSES, STATES, now
 from .sync import current_congress, refresh
-from .theme import DEFAULT_THEME, apply_theme
+from .theme import apply_theme, cache_phone_theme, phone_theme
 
 
 
@@ -170,8 +170,12 @@ class Window(QMainWindow):
             network.offline.set()
         else:
             network.offline.clear()
-        self.theme = store.get_setting("theme", DEFAULT_THEME)
-        apply_theme(QApplication.instance(), self.theme, mobile=self.mobile)
+        self.config = config
+        if mobile:
+            self.theme, self.green_mode = phone_theme(config, store)
+        else:
+            self.theme, self.green_mode = "green", store.get_setting("theme", "dark")
+        self.apply_appearance()
         self.templates = ensure_templates(config, store if store.key is not None else None)
         self.profile = store.get_setting("profile")
         self.hub_id = 1
@@ -191,18 +195,6 @@ class Window(QMainWindow):
         else:
             self.resize(1350, 860)
             self.setMinimumSize(1060, 690)
-        logo = QPixmap(64, 64)
-        logo.fill(Qt.GlobalColor.transparent)
-        painter = QPainter(logo)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setBrush(QColor("#c4b4ff"))
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.drawRoundedRect(0, 0, 64, 64, 16, 16)
-        painter.setPen(QColor("#211244"))
-        painter.setFont(QFont("Noto Serif", 29, QFont.Weight.Bold))
-        painter.drawText(logo.rect(), Qt.AlignmentFlag.AlignCenter, "C")
-        painter.end()
-        self.setWindowIcon(QIcon(logo))
 
         shell = QWidget()
         root = box(shell, gap=0, horizontal=True)
@@ -330,14 +322,39 @@ class Window(QMainWindow):
         from .privacy_ui import settings
         settings(self)
 
+    def apply_appearance(self):
+        colors = apply_theme(QApplication.instance(), self.theme, self.green_mode, mobile=self.mobile)
+        logo = QPixmap(64, 64)
+        logo.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(logo)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setBrush(QColor(colors["brand_bg"]))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawRoundedRect(0, 0, 64, 64, 16, 16)
+        painter.setPen(QColor(colors["brand_mark"]))
+        painter.setFont(QFont("Noto Serif", 29, QFont.Weight.Bold))
+        painter.drawText(logo.rect(), Qt.AlignmentFlag.AlignCenter, "C")
+        painter.end()
+        self.setWindowIcon(QIcon(logo))
+
+    def select_theme(self, theme):
+        with self.store.connect() as db:
+            self.store.set_setting("theme", theme, db)
+            self.store.set_setting("green_mode", self.green_mode, db)
+        self.theme = theme
+        cache_phone_theme(self.config, theme, self.green_mode)
+        self.apply_appearance()
+
     def theme_switch_label(self):
-        return "Switch to light mode" if self.theme == "dark" else "Switch to dark mode"
+        return "Switch to light mode" if self.green_mode == "dark" else "Switch to dark mode"
 
     def toggle_theme(self):
-        self.theme = "light" if self.theme == "dark" else "dark"
-        self.store.set_setting("theme", self.theme)
-        apply_theme(QApplication.instance(), self.theme, mobile=self.mobile)
-        if not self.mobile:
+        self.green_mode = "light" if self.green_mode == "dark" else "dark"
+        if self.mobile:
+            self.select_theme("green")
+        else:
+            self.store.set_setting("theme", self.green_mode)
+            self.apply_appearance()
             self.theme_switch.setText(self.theme_switch_label())
 
     def update_feed_status(self):

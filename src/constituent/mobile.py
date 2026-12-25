@@ -8,6 +8,8 @@ from PySide6.QtWidgets import (
     QSizePolicy, QVBoxLayout, QWidget,
 )
 
+from .theme import PHONE_THEMES
+
 
 def touch_scroll(area):
     if isinstance(area, BillList):
@@ -126,7 +128,12 @@ class NavigationDrawer(QWidget):
         entry("Civic diary", owner.open_diary, owner.view == "diary")
         entry("My profile", owner.edit_profile)
         entry("Privacy", owner.privacy_settings)
-        entry(owner.theme_switch_label(), owner.toggle_theme)
+        items.addSpacing(12)
+        heading("THEME")
+        for theme in PHONE_THEMES:
+            entry(theme.capitalize(), lambda theme=theme: owner.select_theme(theme), owner.theme == theme)
+        if owner.theme == "green":
+            entry(owner.theme_switch_label(), owner.toggle_theme)
         items.addStretch()
         self.area.setWidget(page)
         self.fit()

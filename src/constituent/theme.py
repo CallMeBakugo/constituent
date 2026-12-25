@@ -1,13 +1,53 @@
-"""Visual styles and native Qt palettes for the app’s two themes."""
+"""Visual styles and native Qt palettes for the phone and desktop."""
 
 from string import Template
 
+from PySide6.QtCore import QSettings
 from PySide6.QtGui import QColor, QPalette
 
-DEFAULT_THEME = "dark"
+DEFAULT_THEME = "hackerman"
+PHONE_THEMES = ("hackerman", "green", "catppuccin")
+
+
+def cache_phone_theme(config, theme, mode):
+    # The lock screen cannot read settings from the encrypted workspace.
+    settings = QSettings(str(config / "appearance.ini"), QSettings.Format.IniFormat)
+    settings.setValue("theme", theme)
+    settings.setValue("green_mode", mode)
+    settings.sync()
+
+
+def phone_theme(config, store=None):
+    settings = QSettings(str(config / "appearance.ini"), QSettings.Format.IniFormat)
+    cached = settings.value("theme", DEFAULT_THEME), settings.value("green_mode", "dark")
+    theme, mode = cached
+    if store is not None:
+        with store.connect() as db:
+            theme = store.get_setting("theme", DEFAULT_THEME, db=db)
+            mode = store.get_setting("green_mode", "dark", db=db)
+        if theme in ("light", "dark"):  # Explicit pre-upgrade choice.
+            theme, mode = "green", theme
+    if theme not in PHONE_THEMES:
+        theme = DEFAULT_THEME
+    if mode != "light":
+        mode = "dark"
+    if store is not None and (theme, mode) != cached:
+        cache_phone_theme(config, theme, mode)
+    return theme, mode
+
+
+# Original light and dark styles, shared by Green and the desktop.
+GREEN_FIXED = {
+    "brand_bg": "#c4b4ff", "brand_mark": "#211244", "highlighted": "#fff",
+    "sidebar": "#211932", "nav_text": "#f5efff", "nav_label": "#c5b7d7",
+    "nav_meta": "#d2c6e0", "nav_button": "#e8e0f0", "nav_hover": "#392d4e",
+    "nav_selected": "#483768", "nav_border": "#655184", "nav_new": "#d6c2fe",
+    "nav_outline": "#67567c", "shade": "rgba(0,0,0,135)",
+}
+
 
 # Each pair contains the light and dark values for the same UI role.
-COLORS = {
+GREEN = {
     "canvas": ("#f8f7f3", "#17151d"),
     "text": ("#24232e", "#eeeaf4"),
     "title": ("#211b31", "#faf5ff"),
@@ -43,8 +83,8 @@ COLORS = {
 STYLE = Template("""
 QWidget {background: ${canvas}; color: ${text}; font-family: "Noto Sans"; font-size: 13px;}
 QLabel, QTabWidget {background: transparent;}
-QLabel#wordmark {font-family: "Noto Serif"; font-size: 23px; font-weight: 650; color: #fff;}
-QFrame#sidebar QLabel#brandIcon {border-radius: 11px; background: #c4b4ff; color: #211244; font-size: 22px; font-weight: 800;}
+QLabel#wordmark {font-family: "Noto Serif"; font-size: 23px; font-weight: 650; color: ${highlighted};}
+QFrame#sidebar QLabel#brandIcon {border-radius: 11px; background: ${brand_bg}; color: ${brand_mark}; font-size: 22px; font-weight: 800;}
 QLabel#heroTitle {font-family: "Noto Serif"; font-size: 37px; font-weight: 650; color: ${title};}
 QLabel#billTitle {font-family: "Noto Serif"; font-size: 30px; font-weight: 650; color: ${title};}
 QLabel#sectionTitle {font-family: "Noto Serif"; font-size: 22px; font-weight: 600;}
@@ -52,15 +92,15 @@ QLabel#eyebrow {color: ${eyebrow}; font-size: 11px; font-weight: 750;}
 QLabel#muted {color: ${muted};}
 QLabel#smallMuted {color: ${muted}; font-size: 11px;}
 QLabel#strong {font-weight: 670;}
-QFrame#sidebar {background: #211932;}
-QFrame#sidebar QWidget {background: transparent; color: #f5efff;}
-QFrame#sidebar QLabel#navLabel {color: #c5b7d7; font-size: 10px; font-weight: 750;}
-QFrame#sidebar QLabel#navMeta {color: #d2c6e0; font-size: 11px;}
-QFrame#sidebar QPushButton {border: 1px solid transparent; color: #e8e0f0; text-align: left; padding: 8px 10px;}
-QFrame#sidebar QPushButton:hover {background: #392d4e;}
-QFrame#sidebar QPushButton:checked {background: #483768; color: #fff; border-color: #655184;}
-QFrame#sidebar QPushButton#navNew {color: #d6c2fe; border: 1px dashed #67567c;}
-QFrame#sidebar QLineEdit {color: #fff;}
+QFrame#sidebar {background: ${sidebar};}
+QFrame#sidebar QWidget {background: transparent; color: ${nav_text};}
+QFrame#sidebar QLabel#navLabel {color: ${nav_label}; font-size: 10px; font-weight: 750;}
+QFrame#sidebar QLabel#navMeta {color: ${nav_meta}; font-size: 11px;}
+QFrame#sidebar QPushButton {border: 1px solid transparent; color: ${nav_button}; text-align: left; padding: 8px 10px;}
+QFrame#sidebar QPushButton:hover {background: ${nav_hover};}
+QFrame#sidebar QPushButton:checked {background: ${nav_selected}; color: ${highlighted}; border-color: ${nav_border};}
+QFrame#sidebar QPushButton#navNew {color: ${nav_new}; border: 1px dashed ${nav_outline};}
+QFrame#sidebar QLineEdit {color: ${highlighted};}
 QFrame#topbar {background: ${surface}; border-bottom: 1px solid ${top_border};}
 QFrame#hero {background: ${hero}; border: 1px solid ${hero_border}; border-radius: 15px;}
 QFrame#rule {background: ${rule}; min-height: 1px; max-height: 1px;}
@@ -100,9 +140,9 @@ QDialog {background: ${canvas};}
 
 QFrame#panel QFrame#hero {background: ${hero};}
 QFrame#panel QFrame#rule {background: ${rule};}
-QFrame#sidebar QPushButton#themeSwitch {border-color: #67567c; color: #e8e0f0;}
+QFrame#sidebar QPushButton#themeSwitch {border-color: ${nav_outline}; color: ${nav_button};}
 QComboBox QAbstractItemView {background: ${surface}; color: ${text};
-  border: 1px solid ${field_border}; selection-background-color: ${selection}; selection-color: #fff;}
+  border: 1px solid ${field_border}; selection-background-color: ${selection}; selection-color: ${highlighted};}
 QToolTip {color: ${text}; background: ${surface}; border: 1px solid ${field_border};}
 QLabel[stage] {border-radius: 7px; font-size: 10px; font-weight: 750; padding: 4px 8px;}
 """)
@@ -119,9 +159,60 @@ DARK_BADGES = {
 }
 
 
-def apply_theme(app, theme, *, mobile=False):
-    dark = theme == "dark"
-    colors = {name: pair[dark] for name, pair in COLORS.items()}
+# Omarchy colors.toml values used by the phone. Hackerman's red is intentionally green.
+HACKERMAN = {
+    "background": "#0B0C16", "lighter_background": "#151828", "darker_background": "#06060c",
+    "foreground": "#ddf7ff", "light_foreground": "#b5c5db", "dark_foreground": "#6a6e95",
+    "accent": "#82FB9C", "selection": "#1f253a", "muted": "#2d3450",
+    "red": "#50f872", "yellow": "#50f7d4", "green": "#4fe88f",
+    "cyan": "#7cf8f7", "blue": "#829dd4", "magenta": "#86a7df",
+}
+CATPPUCCIN = {
+    "background": "#1e1e2e", "lighter_background": "#313244", "darker_background": "#101019",
+    "foreground": "#cdd6f4", "light_foreground": "#bac2de", "dark_foreground": "#6c7086",
+    "accent": "#89b4fa", "selection": "#45475a", "muted": "#585b70",
+    "red": "#f38ba8", "yellow": "#f9e2af", "green": "#a6e3a1",
+    "cyan": "#94e2d5", "blue": "#89b4fa", "magenta": "#f5c2e7", "icon_mark": "#cba6f7",
+}
+
+
+def theme_colors(theme, mode):
+    if theme == "green":
+        dark = mode == "dark"
+        colors = {name: pair[dark] for name, pair in GREEN.items()}
+        return colors | GREEN_FIXED, DARK_BADGES if dark else LIGHT_BADGES
+
+    p = CATPPUCCIN if theme == "catppuccin" else HACKERMAN
+    surface, deep = p["lighter_background"], p["darker_background"]
+    text, secondary = p["foreground"], p["light_foreground"]
+    accent, selected, border = p["accent"], p["selection"], p["muted"]
+    r, g, b, _ = QColor(deep).getRgb()
+    colors = {
+        "canvas": p["background"], "text": text, "title": text, "muted": secondary,
+        "eyebrow": accent, "surface": surface, "hero": selected, "hero_border": border,
+        "top_border": border, "panel_border": border, "rule": border, "tab_border": border,
+        "scroll": p["dark_foreground"], "button_border": border, "panel_hover": selected,
+        "hover": selected, "primary": accent, "primary_hover": p["cyan"], "primary_text": deep,
+        "link": p["cyan"], "focus": accent, "disabled_text": p["dark_foreground"],
+        "disabled_bg": surface, "field_border": border, "selection": selected,
+        "selected_tab": accent, "tab_indicator": accent, "row_hover": surface,
+        "row_selected": selected, "row_border": accent, "highlighted": text,
+        "brand_bg": deep, "brand_mark": p.get("icon_mark", accent),
+        "sidebar": deep, "nav_text": text, "nav_label": accent, "nav_meta": secondary,
+        "nav_button": text, "nav_hover": surface, "nav_selected": selected,
+        "nav_border": accent, "nav_new": accent, "nav_outline": border,
+        "shade": f"rgba({r},{g},{b},135)",
+    }
+    badges = {
+        "Proposed": (deep, p["magenta"]), "In Committee": (deep, p["yellow"]),
+        "On Floor": (deep, p["blue"]), "Passed": (deep, p["cyan"]),
+        "Failed": (deep, p["red"]), "Enacted": (deep, p["green"]),
+    }
+    return colors, badges
+
+
+def apply_theme(app, theme, mode="dark", *, mobile=False):
+    colors, badges = theme_colors(theme, mode)
     role = QPalette.ColorRole
     palette = QPalette()
     for palette_role, color in {
@@ -131,17 +222,28 @@ def apply_theme(app, theme, *, mobile=False):
         role.Button: colors["surface"], role.ButtonText: colors["text"],
         role.ToolTipBase: colors["surface"], role.ToolTipText: colors["text"],
         role.BrightText: colors["title"], role.Link: colors["link"],
-        role.Highlight: colors["selection"], role.HighlightedText: "#ffffff",
+        role.Highlight: colors["selection"], role.HighlightedText: colors["highlighted"],
     }.items():
         palette.setColor(palette_role, QColor(color))
     for palette_role in (role.Text, role.WindowText, role.ButtonText):
         palette.setColor(QPalette.ColorGroup.Disabled, palette_role, QColor(colors["disabled_text"]))
+    if theme != "green":
+        for palette_role, color in {
+            role.Accent: colors["primary"], role.LinkVisited: colors["link"],
+            role.Light: colors["scroll"], role.Midlight: colors["button_border"],
+            role.Mid: colors["selection"], role.Dark: colors["canvas"], role.Shadow: colors["sidebar"],
+        }.items():
+            palette.setColor(palette_role, QColor(color))
     app.setPalette(palette)
-    badges = DARK_BADGES if dark else LIGHT_BADGES
     rules = [
         f'QFrame#panel QLabel[stage="{stage}"] {{ background-color: {background}; color: {text}; }}'
         for stage, (background, text) in badges.items()
     ]
+    if theme != "green":
+        rules.append(Template("""
+QProgressBar {background: ${surface}; border: none;}
+QProgressBar::chunk {background: ${primary};}
+""").substitute(colors))
     if mobile:
         rules.append(Template("""
 QWidget {font-family: Roboto, sans-serif; font-size: 16px;}
@@ -157,9 +259,10 @@ QCheckBox#rememberSession::indicator {width: 30px; height: 30px;}
 QTabBar::tab {min-height: 46px; padding: 0 8px;}
 QFrame#sidebar QPushButton {min-height: 48px; padding: 0 12px; font-size: 17px;}
 QFrame#sidebar QLabel#navLabel {font-size: 13px;}
-QPushButton#drawerShade {background: rgba(0,0,0,135); border: none; border-radius: 0;}
+QPushButton#drawerShade {background: ${shade}; border: none; border-radius: 0;}
 QPushButton#refreshStatus {color: ${link}; background: ${surface}; font-size: 14px;
     border: none; border-radius: 0; border-bottom: 1px solid ${rule}; text-align: left; padding-left: 14px;}
 QFrame#panel {border-radius: 10px;}
 """).substitute(colors))
     app.setStyleSheet(STYLE.substitute(colors) + "\n".join(rules))
+    return colors

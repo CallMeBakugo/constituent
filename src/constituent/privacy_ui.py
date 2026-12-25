@@ -53,8 +53,9 @@ class Workspace(QObject):
         self.epoch = 0
         self.failed = 0
         self.retry_after = 0
-        from .theme import apply_theme, DEFAULT_THEME
-        apply_theme(QApplication.instance(), DEFAULT_THEME, mobile=mobile)
+        from .theme import apply_theme, phone_theme
+        theme, mode = phone_theme(config) if mobile else ("green", "dark")
+        apply_theme(QApplication.instance(), theme, mode, mobile=mobile)
         self.front = QWidget()
         if mobile:
             self.front.resize(390,780)
